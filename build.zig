@@ -10,14 +10,14 @@ const cui_sources = blk: {
     const manifest = @embedFile("vendor/cui/SOURCES.txt");
     @setEvalBranchQuota(20000);
     var count: usize = 0;
-    var it = std.mem.tokenizeAny(u8, manifest, "\n");
+    var it = std.mem.tokenizeAny(u8, manifest, "\r\n");
     while (it.next()) |line| {
         if (line.len == 0 or line[0] == '#') continue;
         count += 1;
     }
     var out: [count][]const u8 = undefined;
     var i: usize = 0;
-    var it2 = std.mem.tokenizeAny(u8, manifest, "\n");
+    var it2 = std.mem.tokenizeAny(u8, manifest, "\r\n");
     while (it2.next()) |line| {
         if (line.len == 0 or line[0] == '#') continue;
         out[i] = line;
