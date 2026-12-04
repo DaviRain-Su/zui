@@ -16,17 +16,21 @@ jobs:
       matrix:
         include:
           - os: macos-latest
+            gpu: true
           - os: ubuntu-latest
-            apt: libx11-dev libgl1-mesa-dev
+            apt: libx11-dev
+            gpu: false
+          - os: windows-latest
+            gpu: true
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.17.1
 
-      - name: Install X11/GL headers
+      - name: Install X11 headers
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y ${{ matrix.apt }}
 
@@ -36,14 +40,21 @@ jobs:
       - name: Tests (release-fast)
         run: zig build -Doptimize=fast test
 
+      - name: Tests (text shaping)
+        run: zig build -Dtext-shaping=true test
+
       - name: Examples build
         run: zig build
+
+      - name: Examples build (native GPU renderer)
+        if: matrix.gpu
+        run: zig build -Dgpu-renderer=true
 
       - name: Headless screenshot
         run: zig build run-screenshot
 
       - name: Upload screenshot
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: screenshot-${{ matrix.os }}
           path: screenshot.png

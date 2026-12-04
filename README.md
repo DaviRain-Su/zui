@@ -5,7 +5,7 @@
 
 **CUI for Zig** — idiomatic Zig bindings for [CUI](https://github.com/yappologistic/CUI), an immediate-mode UI library written in C99 with ~210 components, no dependencies, and its own software renderer.
 
-The C library is vendored under `vendor/cui` (v1.4.0, commit `a5c9ef5`) and compiled by `build.zig`; `src/zui.zig` wraps its API with Zig ergonomics. The result is a plain Zig dependency — `zig build` needs nothing else.
+The C library is vendored under `vendor/cui` (CUI 1.5+, pinned commit recorded in `vendor/cui/VENDOR.txt`) and compiled by `build.zig`; `src/zui.zig` wraps its API with Zig ergonomics. The result is a plain Zig dependency — `zig build` needs nothing else.
 
 ```zig
 const zui = @import("zui");
@@ -33,6 +33,8 @@ zig build run-hello   # README example: heading, switch, button
 zig build run-todo    # the tutorial to-do app (persists to todo.txt)
 zig build test        # headless smoke tests (software renderer, no window)
 zig build run-screenshot  # renders the hello UI headless -> screenshot.png
+zig build -Dgpu-renderer=true   # opt into native Metal / Vulkan / D3D12 renderer
+zig build -Dtext-shaping=true   # opt into Arabic / RTL OpenType text shaping
 ```
 
 `screenshot.png` is produced without opening a window (software renderer +
@@ -98,7 +100,9 @@ the way the app layer does: `ui.mouseMove(x, y)` / `ui.mouseButton(.left, true)`
 ```
 build.zig            translates src/c_bindings.h into Zig bindings, compiles
                      vendored CUI (C99), links the window backend (Cocoa/
-                     QuartzCore/OpenGL on macOS, win32, X11), builds examples
+                     QuartzCore/OpenGL on macOS, Win32 + DirectComposition on
+                     Windows, X11 on Linux) and optional GPU/shaping flags,
+                     builds examples
 tools/gen.py         generates the typed component surface from the vendored
                      header into the marked regions of src/zui.zig
 src/zui.zig          the wrapper: hand-written core (Ui, App, options, enums,
@@ -120,7 +124,7 @@ change breaks the tests:
 
 ```sh
 tools/sync_cui.sh            # sync to upstream master, pinned to its commit
-tools/sync_cui.sh v1.4.0     # or pin to a release tag / branch / commit
+tools/sync_cui.sh v1.5.0     # or pin to a release tag / branch / commit
 tools/sync_cui.sh --check    # only report: vendored vs master vs latest release
 ```
 
@@ -138,13 +142,13 @@ text, buttons, inputs, app lifecycle, headless rendering) has curated
 Zig-native types; everything else is **generated** by `tools/gen.py` from the
 vendored header into the marked regions of `src/zui.zig`:
 
-* ~345 component methods — opts structs with zero-defaults, enums,
-  begin/end pairs as scopes (`defer ui.end()`), `CUI__SCOPE_IF` ones
+* ~386 component methods — opts structs with zero-defaults, enums,
+  begin/end pairs as scopes (`defer ui.end()`), conditional scopes
   returning bool, `const char *const *` as `[]const []const u8`,
   pointer+count pairs folded into slices, in-out struct/color/rect
   parameters passed through layout-compatible types,
-* ~31 free utility functions (color math, dates, diff/regex/cron/http
-  helpers, log and terminal buffers) — no `ui` needed,
+* ~32 free utility functions (color math, dates, diff/regex/cron/http
+  helpers, tree move, log and terminal buffers) — no `ui` needed,
 * void adapters so scope ends may return values.
 
 Only what cannot be typed from Zig stays behind `zui.raw.*`: the variadic
