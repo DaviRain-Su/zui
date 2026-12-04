@@ -114,8 +114,14 @@ pub fn build(b: *std.Build) void {
                     .file = b.path("vendor/cui/src/render/cui_render_d3d12.c"),
                     .flags = c_flags,
                 });
-                inline for (.{ "d3d12", "dxgi", "d3dcompiler", "dxguid" }) |lib|
-                    zui_mod.linkSystemLibrary(lib, .{});
+                zui_mod.linkSystemLibrary("d3d12", .{});
+                zui_mod.linkSystemLibrary("dxgi", .{});
+                if (target.result.abi == .msvc) {
+                    zui_mod.linkSystemLibrary("d3dcompiler", .{});
+                    zui_mod.linkSystemLibrary("dxguid", .{});
+                } else {
+                    zui_mod.linkSystemLibrary("d3dcompiler_47", .{});
+                }
             }
         },
         else => {

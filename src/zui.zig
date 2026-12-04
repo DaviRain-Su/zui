@@ -126,7 +126,7 @@ pub const ButtonVariant = enum(c_int) { default = 0, secondary, primary, outline
 pub const ControlSize = enum(c_int) { md = 0, sm, lg };
 
 /// Window renderer (C `cui_renderer_kind`).
-pub const RendererKind = enum(c_int) { auto = 0, opengl, software };
+pub const RendererKind = enum(c_int) { auto = 0, opengl, software, gpu };
 /// Theme (C `cui_theme_mode`).
 pub const ThemeMode = enum(c_int) { light = 0, dark };
 /// Accent color (C `cui_accent`).
@@ -4596,6 +4596,7 @@ pub const TextOpts = struct {
     /// single line, ellipsis when it does not fit
     nowrap: bool = false,
     tabular: bool = false,
+    selectable: bool = false,
     width: Size = .fit,
     /// multiplier, 0 = default 1.45
     line_height: f32 = 0,
@@ -4650,6 +4651,8 @@ pub const InputOpts = struct {
 
 /// C `cui_slider_opts`.
 pub const SliderOpts = struct {
+    /// 0 = continuous
+    step: f32 = 0,
     show_value: bool = false,
     /// printf format for the value, e.g. "%d pts"; default "%.0f"
     format: ?[]const u8 = null,
@@ -4858,7 +4861,14 @@ pub const Ui = struct {
         c.cui_push_disabled(self.h, disabled);
     }
 
-    /// Closes the innermost open scope (container, id or disabled scope).
+    /// Restricts Tab / Shift+Tab navigation to widgets built inside the active
+    /// scope until the matching `ui.end()` (C `cui_focus_scope`).
+    pub fn pushFocusScope(self: *Ui, id: u32, active: bool) void {
+        self.pushEnd(c.cui_pop_focus_scope);
+        c.cui_push_focus_scope(self.h, id, active);
+    }
+
+    /// Closes the innermost open scope (container, id, disabled or focus scope).
     /// The intended use is `defer ui.end();` right after opening one.
     pub fn end(self: *Ui) void {
         if (self.depth == 0)
@@ -4881,6 +4891,25 @@ pub const Ui = struct {
     pub fn state(self: *Ui, comptime T: type, id: u32) *T {
         const p = c.cui_state(self.h, id, @sizeOf(T));
         return @ptrCast(@alignCast(p));
+    }
+
+    /// Zero-initialized frame-scoped slice valid until the next `beginFrame`
+    /// (C `cui_frame_alloc`). Useful for temporary data passed into deferred
+    /// `canvas` / `canvasEx` paint callbacks without heap churn.
+    pub fn frameAlloc(self: *Ui, comptime T: type, count: usize) ?[]T {
+        if (count == 0) return &.{};
+        const bytes = std.math.mul(usize, count, @sizeOf(T)) catch return null;
+        const align_t = @alignOf(T);
+        if (align_t <= 8) {
+            const p = c.cui_frame_alloc(self.h, bytes) orelse return null;
+            const typed: [*]T = @ptrCast(@alignCast(p));
+            return typed[0..count];
+        }
+        const total = std.math.add(usize, bytes, align_t - 1) catch return null;
+        const p = c.cui_frame_alloc(self.h, total) orelse return null;
+        const addr = std.mem.alignForward(usize, @intFromPtr(p), align_t);
+        const typed: [*]T = @ptrFromInt(addr);
+        return typed[0..count];
     }
 
     /// Builds a NUL-terminated pointer array in the frame arena
@@ -4961,10 +4990,52 @@ pub const Ui = struct {
         c.cui_input_text(self.h, self.tmpStr(utf8).ptr);
     }
 
-    /// Key event. `key_code` is a C `cui_key` value (see zui.raw; the
-    /// constants live at `zui.raw.cui_key.CUI_KEY_*` or as raw ints).
-    pub fn key(self: *Ui, key_code: c.cui_key, down: bool, mods: c_int) void {
-        c.cui_input_key(self.h, key_code, down, mods);
+    /// Key event (C `cui_input_key`).
+    pub fn key(self: *Ui, key_code: Key, down: bool, mods: i32) void {
+        c.cui_input_key(self.h, enumOrInt(c.cui_key, key_code), down, mods);
+    }
+
+    /// Installs an application-owned input hook that runs before CUI's legacy
+    /// aggregation (C `cui_set_input_hook`). Return `true` to consume the event
+    /// or `false` to preserve default widget behavior. `user` must be a pointer
+    /// that stays valid until `clearInputHook()` is called.
+    /// `hook_fn` is `fn (InputEvent, @TypeOf(user)) bool`.
+    pub fn setInputHook(self: *Ui, user: anytype, comptime hook_fn: anytype) void {
+        const User = @TypeOf(user);
+        comptime {
+            const ti = @typeInfo(User);
+            if (ti != .pointer or ti.pointer.size != .one)
+                @compileError("zui.Ui.setInputHook: `user` must be a single-item pointer that outlives the hook");
+        }
+        const Tramp = struct {
+            fn call(_: ?*c.cui_ctx, ev: [*c]const c.cui_input_event, u: ?*anyopaque) callconv(.c) bool {
+                const typed: User = @ptrCast(@alignCast(u.?));
+                return @call(.auto, hook_fn, .{ cvtBackStruct(InputEvent, ev[0]), typed });
+            }
+        };
+        c.cui_set_input_hook(self.h, Tramp.call, @ptrCast(@constCast(user)));
+    }
+
+    /// Removes any installed input hook (C `cui_set_input_hook(ui, NULL, NULL)`).
+    pub fn clearInputHook(self: *Ui) void {
+        c.cui_set_input_hook(self.h, null, null);
+    }
+
+    /// Dispatches one captured KEY, TEXT or FOCUS event after `beginFrame` and
+    /// before component submission (C `cui_dispatch_input`).
+    /// `route_fn` is `fn (*Ui, InputEvent, @TypeOf(ctx)) bool`.
+    pub fn dispatchInput(self: *Ui, event: InputEvent, ctx: anytype, comptime route_fn: anytype) void {
+        const Ctx = @TypeOf(ctx);
+        const Blob = struct { ui: *Ui, ctx: Ctx };
+        const Tramp = struct {
+            fn call(_: ?*c.cui_ctx, u: ?*anyopaque, ev: [*c]const c.cui_input_event) callconv(.c) bool {
+                const b: *Blob = @ptrCast(@alignCast(u.?));
+                return @call(.auto, route_fn, .{ b.ui, cvtBackStruct(InputEvent, ev[0]), b.ctx });
+            }
+        };
+        const ev_c = self.cvtOpts(c.cui_input_event, event);
+        var blob = Blob{ .ui = self, .ctx = ctx };
+        c.cui_dispatch_input(self.h, &ev_c, Tramp.call, &blob);
     }
 
     // ---- text -----------------------------------------------------------------
@@ -5100,6 +5171,20 @@ pub const Ui = struct {
         ctx: anytype,
         comptime paint_fn: anytype,
     ) CanvasResult {
+        return self.canvasEx(id, width, height, .{}, ctx, paint_fn);
+    }
+
+    /// Like `canvas`, with `CanvasOpts` (keyboard focus / component input routing,
+    /// C `cui_canvas_ex`).
+    pub fn canvasEx(
+        self: *Ui,
+        id: []const u8,
+        width: Size,
+        height: Size,
+        opts: CanvasOpts,
+        ctx: anytype,
+        comptime paint_fn: anytype,
+    ) CanvasResult {
         const Ctx = @TypeOf(ctx);
         const Blob = struct { ui: *Ui, ctx: Ctx };
         const T = struct {
@@ -5112,7 +5197,8 @@ pub const Ui = struct {
         var blob = Blob{ .ui = self, .ctx = ctx };
         const w_c = width.toC();
         const h_c = height.toC();
-        const r = c.cui_canvas(self.h, self.tmpStr(id).ptr, w_c, h_c, T.call, &blob, @sizeOf(Blob));
+        const opts_c = self.cvtOpts(c.cui_canvas_opts, opts);
+        const r = c.cui_canvas_ex(self.h, self.tmpStr(id).ptr, w_c, h_c, T.call, &blob, @sizeOf(Blob), &opts_c);
         return cvtBackStruct(CanvasResult, r);
     }
 
@@ -7328,7 +7414,7 @@ pub fn animate_spring(self: *Ui, id: u32, target: f32, duration: f32, bounce: f3
 
     fn assertBalanced(self: *Ui) void {
         if (self.depth != 0)
-            @panic("zui: container scope(s) still open at end of frame — every ui.column/row/card/scroll/split/pushId/pushDisabled needs a matching `defer ui.end()`");
+            @panic("zui: container scope(s) still open at end of frame — every ui.column/row/card/scroll/split/pushId/pushDisabled/pushFocusScope needs a matching `defer ui.end()`");
     }
 
     inline fn pushEnd(self: *Ui, f: EndFn) void {
@@ -7487,8 +7573,10 @@ fn cvtBackStruct(comptime Z: type, cv: anytype) Z {
         const f = info.field_names[i];
         const To = info.field_types[i];
         const src = @field(cv, f);
-        if (To == []const u8 or To == ?[]const u8) {
+        if (To == []const u8) {
             @field(out, f) = spanOrEmpty(src);
+        } else if (To == ?[]const u8) {
+            @field(out, f) = if (src == null) null else std.mem.span(src);
         } else if (@typeInfo(To) == .@"enum") {
             @field(out, f) = @enumFromInt(enumToInt(src));
         } else if (To == Color) {
@@ -7545,10 +7633,57 @@ pub const AppDesc = struct {
     follow_system_theme: bool = false,
     /// Linux only: the app's ID (WM_CLASS / Wayland app_id)
     app_id: ?[]const u8 = null,
+    /// Saved window placement from `App.placement()`; replaces `width`/`height`
+    placement: ?WindowPlacement = null,
+    /// App draws its own title bar with `ui.title_bar(...)` (removes system title bar on Win32)
+    custom_title_bar: bool = false,
 };
 
 /// C `cui_window_state`.
 pub const WindowState = enum(c_int) { normal = 0, maximized, minimized };
+
+/// C `cui_window_backdrop`.
+pub const WindowBackdrop = enum(c_int) {
+    none = 0,
+    translucent = 1,
+    blur = 2,
+    blur_always = 3,
+    window = 4,
+    sidebar = 5,
+    popover = 6,
+};
+
+/// C `cui_window_placement`.
+pub const WindowPlacement = struct {
+    x: i32 = 0,
+    y: i32 = 0,
+    width: i32 = 0,
+    height: i32 = 0,
+    state: WindowState = .normal,
+    has_position: bool = false,
+
+    fn toC(self: WindowPlacement) c.cui_window_placement {
+        var out: c.cui_window_placement = std.mem.zeroes(c.cui_window_placement);
+        out.x = self.x;
+        out.y = self.y;
+        out.width = self.width;
+        out.height = self.height;
+        out.state = enumOrInt(@TypeOf(out.state), self.state);
+        out.has_position = self.has_position;
+        return out;
+    }
+
+    fn fromC(v: c.cui_window_placement) WindowPlacement {
+        return .{
+            .x = v.x,
+            .y = v.y,
+            .width = v.width,
+            .height = v.height,
+            .state = @enumFromInt(enumToInt(v.state)),
+            .has_position = v.has_position,
+        };
+    }
+};
 
 /// C `cui_file_dialog_kind`.
 pub const FileDialogKind = enum(c_int) { open = 0, save, folder };
@@ -7562,6 +7697,31 @@ pub const FileDialogOpts = struct {
     default_name: ?[]const u8 = null,
 };
 
+fn fillAppDesc(alloc: std.mem.Allocator, desc: AppDesc, placement_buf: *c.cui_window_placement) !c.cui_app_desc {
+    var cd: c.cui_app_desc = std.mem.zeroes(c.cui_app_desc);
+    cd.title = @ptrCast((try alloc.dupeSentinel(u8, desc.title, 0)).ptr);
+    cd.width = desc.width;
+    cd.height = desc.height;
+    cd.min_width = desc.min_width;
+    cd.min_height = desc.min_height;
+    cd.fixed_size = desc.fixed_size;
+    cd.continuous = desc.continuous;
+    cd.no_vsync = desc.no_vsync;
+    cd.hidden = desc.hidden;
+    cd.renderer = enumOrInt(@TypeOf(cd.renderer), desc.renderer);
+    cd.theme = enumOrInt(@TypeOf(cd.theme), desc.theme);
+    cd.accent = enumOrInt(@TypeOf(cd.accent), desc.accent);
+    cd.follow_system_theme = desc.follow_system_theme;
+    if (desc.app_id) |aid|
+        cd.app_id = @ptrCast((try alloc.dupeSentinel(u8, aid, 0)).ptr);
+    if (desc.placement) |pl| {
+        placement_buf.* = pl.toC();
+        cd.placement = placement_buf;
+    }
+    cd.custom_title_bar = desc.custom_title_bar;
+    return cd;
+}
+
 pub const App = struct {
     handle: *c.cui_app,
     ui_state: Ui,
@@ -7570,26 +7730,27 @@ pub const App = struct {
     pub fn create(desc: AppDesc) !*App {
         var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
         defer arena.deinit();
-        const alloc = arena.allocator();
+        var pl: c.cui_window_placement = undefined;
+        const cd = try fillAppDesc(arena.allocator(), desc, &pl);
+        return initFromHandle(c.cui_app_create(&cd));
+    }
 
-        var cd: c.cui_app_desc = std.mem.zeroes(c.cui_app_desc);
-        cd.title = @ptrCast((try alloc.dupeSentinel(u8, desc.title, 0)).ptr);
-        cd.width = desc.width;
-        cd.height = desc.height;
-        cd.min_width = desc.min_width;
-        cd.min_height = desc.min_height;
-        cd.fixed_size = desc.fixed_size;
-        cd.continuous = desc.continuous;
-        cd.no_vsync = desc.no_vsync;
-        cd.hidden = desc.hidden;
-        cd.renderer = enumOrInt(@TypeOf(cd.renderer), desc.renderer);
-        cd.theme = enumOrInt(@TypeOf(cd.theme), desc.theme);
-        cd.accent = enumOrInt(@TypeOf(cd.accent), desc.accent);
-        cd.follow_system_theme = desc.follow_system_theme;
-        if (desc.app_id) |aid|
-            cd.app_id = @ptrCast((try alloc.dupeSentinel(u8, aid, 0)).ptr);
+    /// Creates a window with a native backdrop role requested before it is shown
+    /// (C `cui_app_create_with_backdrop`). `backdrop_opacity` applies to `.translucent`
+    /// (0 = transparent, 255 = opaque).
+    pub fn createWithBackdrop(desc: AppDesc, backdrop_role: WindowBackdrop, backdrop_opacity: u8) !*App {
+        var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+        defer arena.deinit();
+        var pl: c.cui_window_placement = undefined;
+        const cd = try fillAppDesc(arena.allocator(), desc, &pl);
+        return initFromHandle(c.cui_app_create_with_backdrop(
+            &cd,
+            enumOrInt(c.cui_window_backdrop, backdrop_role),
+            backdrop_opacity,
+        ));
+    }
 
-        const handle = c.cui_app_create(&cd);
+    fn initFromHandle(handle: ?*c.cui_app) !*App {
         if (handle == null) return error.CuiAppCreateFailed;
         errdefer c.cui_app_destroy(@ptrCast(handle));
 
@@ -7633,6 +7794,35 @@ pub const App = struct {
         c.cui_app_set_title(self.handle, self.ui_state.tmpStr(title).ptr);
     }
 
+    /// Switches between native caption (`false`) and `ui.title_bar` (`true`) on Win32.
+    pub fn setCustomTitleBar(self: *App, custom: bool) bool {
+        return c.cui_app_set_custom_title_bar(self.handle, custom);
+    }
+
+    /// True when the app draws its own title bar.
+    pub fn customTitleBar(self: *App) bool {
+        return c.cui_app_custom_title_bar(self.handle);
+    }
+
+    /// Requests a native backdrop material role on the window thread.
+    pub fn setBackdrop(self: *App, backdrop_role: WindowBackdrop) bool {
+        return c.cui_app_set_backdrop(self.handle, enumOrInt(c.cui_window_backdrop, backdrop_role));
+    }
+
+    /// The active backdrop role after any platform fallback.
+    pub fn backdrop(self: *App) WindowBackdrop {
+        return @enumFromInt(enumToInt(c.cui_app_backdrop(self.handle)));
+    }
+
+    /// Opacity of the `.translucent` background (0 = transparent, 255 = opaque).
+    pub fn setBackdropOpacity(self: *App, opacity: u8) void {
+        c.cui_app_set_backdrop_opacity(self.handle, opacity);
+    }
+
+    pub fn backdropOpacity(self: *App) u8 {
+        return c.cui_app_backdrop_opacity(self.handle);
+    }
+
     pub fn setSize(self: *App, width: i32, height: i32) void {
         c.cui_app_set_size(self.handle, width, height);
     }
@@ -7660,6 +7850,29 @@ pub const App = struct {
         return @enumFromInt(enumToInt(c.cui_app_window_state(self.handle)));
     }
 
+    /// Moves the window so its content's top-left corner is at `(x, y)` in desktop
+    /// placement coordinates (ignored on Wayland).
+    pub fn setPosition(self: *App, x: i32, y: i32) void {
+        c.cui_app_set_position(self.handle, x, y);
+    }
+
+    /// Reads the window's normal size, position and maximized state for persistence.
+    pub fn placement(self: *App) ?WindowPlacement {
+        var out: c.cui_window_placement = std.mem.zeroes(c.cui_window_placement);
+        if (!c.cui_app_placement(self.handle, &out)) return null;
+        return WindowPlacement.fromC(out);
+    }
+
+    /// Starts or stops following the OS light/dark setting.
+    pub fn followSystemTheme(self: *App, follow: bool) void {
+        c.cui_app_follow_system_theme(self.handle, follow);
+    }
+
+    /// Platform native window handle (HWND, NSWindow*, X11 Window, SDL_Window*, GLFWwindow*).
+    pub fn nativeWindow(self: *App) ?*anyopaque {
+        return c.cui_app_native_window(self.handle);
+    }
+
     /// Native open/save dialog; blocking. On success writes the chosen path
     /// (UTF-8) into `out` and returns true.
     pub fn fileDialog(self: *App, opts: FileDialogOpts, out: []u8) bool {
@@ -7672,13 +7885,20 @@ pub const App = struct {
         return c.cui_app_file_dialog(self.handle, &cd, out.ptr, out.len);
     }
 
+    /// Opens a URL or file with the system's default handler (C `cui_app_open_url`).
+    pub fn openUrl(url: []const u8) bool {
+        const z = std.heap.page_allocator.dupeSentinel(u8, url, 0) catch @panic("zui: out of memory");
+        defer std.heap.page_allocator.free(z);
+        return c.cui_app_open_url(z.ptr);
+    }
+
     /// Renders the current UI into an RGBA buffer (any backend), for
     /// screenshots and tests.
     pub fn screenshot(self: *App, rgba: []u8, width: i32, height: i32) bool {
         return c.cui_app_screenshot(self.handle, rgba.ptr, width, height);
     }
 
-    /// Active backend name: "cocoa", "win32", "x11", "sdl2" or "glfw".
+    /// Active backend name: "cocoa", "win32", "x11", "wayland", "sdl2", "glfw", "android" or "ios".
     pub fn backend(self: *App) []const u8 {
         return std.mem.span(c.cui_app_backend(self.handle));
     }
@@ -7694,6 +7914,28 @@ pub const App = struct {
     /// the screen needs drawing, destroys the window, returns the exit code.
     /// `frameFn` is `fn (*Ui, @TypeOf(user)) void`.
     pub fn run(desc: AppDesc, frameFn: anytype, user: anytype) i32 {
+        return runImpl(desc, null, 0, frameFn, user);
+    }
+
+    /// C `cui_app_run_with_backdrop`: like `run`, requesting a native backdrop role
+    /// before the window is shown.
+    pub fn runWithBackdrop(
+        desc: AppDesc,
+        backdrop_role: WindowBackdrop,
+        backdrop_opacity: u8,
+        frameFn: anytype,
+        user: anytype,
+    ) i32 {
+        return runImpl(desc, backdrop_role, backdrop_opacity, frameFn, user);
+    }
+
+    fn runImpl(
+        desc: AppDesc,
+        backdrop_role: ?WindowBackdrop,
+        backdrop_opacity: u8,
+        frameFn: anytype,
+        user: anytype,
+    ) i32 {
         const User = @TypeOf(user);
         const State = struct { ui: Ui, user: User };
         const Tramp = struct {
@@ -7708,24 +7950,8 @@ pub const App = struct {
 
         var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
         defer arena.deinit();
-        const alloc = arena.allocator();
-
-        var cd: c.cui_app_desc = std.mem.zeroes(c.cui_app_desc);
-        cd.title = @ptrCast((alloc.dupeSentinel(u8, desc.title, 0) catch @panic("zui: out of memory")).ptr);
-        cd.width = desc.width;
-        cd.height = desc.height;
-        cd.min_width = desc.min_width;
-        cd.min_height = desc.min_height;
-        cd.fixed_size = desc.fixed_size;
-        cd.continuous = desc.continuous;
-        cd.no_vsync = desc.no_vsync;
-        cd.hidden = desc.hidden;
-        cd.renderer = enumOrInt(@TypeOf(cd.renderer), desc.renderer);
-        cd.theme = enumOrInt(@TypeOf(cd.theme), desc.theme);
-        cd.accent = enumOrInt(@TypeOf(cd.accent), desc.accent);
-        cd.follow_system_theme = desc.follow_system_theme;
-        if (desc.app_id) |aid|
-            cd.app_id = @ptrCast((alloc.dupeSentinel(u8, aid, 0) catch @panic("zui: out of memory")).ptr);
+        var pl: c.cui_window_placement = undefined;
+        const cd = fillAppDesc(arena.allocator(), desc, &pl) catch @panic("zui: out of memory");
 
         const st = std.heap.page_allocator.create(State) catch @panic("zui: out of memory");
         defer {
@@ -7733,6 +7959,15 @@ pub const App = struct {
             std.heap.page_allocator.destroy(st);
         }
         st.* = .{ .ui = Ui.init(.none), .user = user };
+        if (backdrop_role) |role| {
+            return c.cui_app_run_with_backdrop(
+                &cd,
+                enumOrInt(c.cui_window_backdrop, role),
+                backdrop_opacity,
+                Tramp.call,
+                st,
+            );
+        }
         return c.cui_app_run(&cd, Tramp.call, st);
     }
 };
