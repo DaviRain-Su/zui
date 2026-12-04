@@ -2,7 +2,7 @@
     .name = .zui,
     .version = "0.1.0",
     .fingerprint = 0xc00160db76f676ad,
-    .minimum_zig_version = "0.14.0",
+    .minimum_zig_version = "0.17.1",
     .dependencies = .{},
     .paths = .{
         "build.zig",
