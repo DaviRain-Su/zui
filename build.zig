@@ -10,14 +10,14 @@ const cui_sources = blk: {
     const manifest = @embedFile("vendor/cui/SOURCES.txt");
     @setEvalBranchQuota(20000);
     var count: usize = 0;
-    var it = std.mem.tokenizeAny(u8, manifest, "\n");
+    var it = std.mem.tokenizeAny(u8, manifest, "\r\n");
     while (it.next()) |line| {
         if (line.len == 0 or line[0] == '#') continue;
         count += 1;
     }
     var out: [count][]const u8 = undefined;
     var i: usize = 0;
-    var it2 = std.mem.tokenizeAny(u8, manifest, "\n");
+    var it2 = std.mem.tokenizeAny(u8, manifest, "\r\n");
     while (it2.next()) |line| {
         if (line.len == 0 or line[0] == '#') continue;
         out[i] = line;
@@ -29,6 +29,16 @@ const cui_sources = blk: {
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    const gpu_renderer = b.option(
+        bool,
+        "gpu-renderer",
+        "Enable the platform native GPU renderer (Metal on macOS, Vulkan on Linux, D3D12 on Windows)",
+    ) orelse false;
+    const text_shaping = b.option(
+        bool,
+        "text-shaping",
+        "Enable optional OpenType Arabic/RTL text shaping (cui_bidi.c + cui_shape.c)",
+    ) orelse false;
 
     const c_flags: []const []const u8 = if (optimize == .debug)
         &.{ "-std=c99" }
@@ -57,6 +67,15 @@ pub fn build(b: *std.Build) void {
         .flags = c_flags,
     });
 
+    if (text_shaping) {
+        zui_mod.addCMacro("CUI_TEXT_SHAPING", "1");
+        zui_mod.addCSourceFiles(.{
+            .root = b.path("vendor/cui"),
+            .files = &.{ "src/cui_bidi.c", "src/cui_shape.c" },
+            .flags = c_flags,
+        });
+    }
+
     switch (target.result.os.tag) {
         .macos => {
             zui_mod.addCMacro("GL_SILENCE_DEPRECATION", "1");
@@ -67,22 +86,59 @@ pub fn build(b: *std.Build) void {
             zui_mod.linkFramework("Cocoa", .{});
             zui_mod.linkFramework("QuartzCore", .{});
             zui_mod.linkFramework("OpenGL", .{});
+            if (gpu_renderer) {
+                zui_mod.addCMacro("CUI_METAL", "1");
+                cui_bindings.defineCMacro("CUI_METAL", "1");
+                zui_mod.addCSourceFile(.{
+                    .file = b.path("vendor/cui/src/render/cui_render_metal.m"),
+                    .flags = &.{ "-fobjc-arc", "-std=c99" },
+                });
+                zui_mod.linkFramework("Metal", .{});
+            }
         },
         .windows => {
-            zui_mod.addCSourceFile(.{
-                .file = b.path("vendor/cui/src/platform/cui_app_win32.c"),
+            zui_mod.addCSourceFiles(.{
+                .root = b.path("vendor/cui"),
+                .files = &.{
+                    "src/platform/cui_app_win32.c",
+                    "src/platform/cui_win32_composition.c",
+                },
                 .flags = c_flags,
             });
             inline for (.{ "user32", "gdi32", "opengl32", "shell32", "imm32", "dwmapi", "comdlg32", "ole32" }) |lib|
                 zui_mod.linkSystemLibrary(lib, .{});
+            if (gpu_renderer) {
+                zui_mod.addCMacro("CUI_D3D12", "1");
+                cui_bindings.defineCMacro("CUI_D3D12", "1");
+                zui_mod.addCSourceFile(.{
+                    .file = b.path("vendor/cui/src/render/cui_render_d3d12.c"),
+                    .flags = c_flags,
+                });
+                zui_mod.linkSystemLibrary("d3d12", .{});
+                zui_mod.linkSystemLibrary("dxgi", .{});
+                if (target.result.abi == .msvc) {
+                    zui_mod.linkSystemLibrary("d3dcompiler", .{});
+                    zui_mod.linkSystemLibrary("dxguid", .{});
+                } else {
+                    zui_mod.linkSystemLibrary("d3dcompiler_47", .{});
+                }
+            }
         },
         else => {
             zui_mod.addCSourceFile(.{
                 .file = b.path("vendor/cui/src/platform/cui_app_x11.c"),
                 .flags = c_flags,
             });
-            inline for (.{ "X11", "GL" }) |lib|
-                zui_mod.linkSystemLibrary(lib, .{});
+            zui_mod.linkSystemLibrary("X11", .{});
+            if (gpu_renderer) {
+                zui_mod.addCMacro("CUI_VULKAN", "1");
+                cui_bindings.defineCMacro("CUI_VULKAN", "1");
+                zui_mod.addCSourceFile(.{
+                    .file = b.path("vendor/cui/src/render/cui_render_vulkan.c"),
+                    .flags = c_flags,
+                });
+                zui_mod.linkSystemLibrary("vulkan", .{});
+            }
         },
     }
 

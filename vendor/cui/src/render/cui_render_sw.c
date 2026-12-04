@@ -598,8 +598,13 @@ static void *cui__sw_thread(void *p) { cui__sw_run(p); return NULL; }
 static void cui__sw_paint_rect(cui_sw_renderer *r, const cui_draw_data *dd, void *pixels, int width, int height, int stride, cui_sw_format fmt,
                                int x0, int y0, int x1, int y1) {
     cui_color cc = dd->clear_color;
-    uint8_t c4[4] = { cc.r, cc.g, cc.b, 255 };
-    if (fmt == CUI_SW_BGRA) { c4[0] = cc.b; c4[2] = cc.r; }
+    /* The destination is premultiplied, so a translucent clear is too. */
+    uint8_t a = cc.a;
+    uint8_t cr = (uint8_t)((cc.r * a + 127) / 255);
+    uint8_t cg = (uint8_t)((cc.g * a + 127) / 255);
+    uint8_t cb = (uint8_t)((cc.b * a + 127) / 255);
+    uint8_t c4[4] = { cr, cg, cb, a };
+    if (fmt == CUI_SW_BGRA) { c4[0] = cb; c4[2] = cr; }
     for (int y = y0; y < y1; y++) {
         uint8_t *row = (uint8_t *)pixels + (size_t)y * (size_t)stride + (size_t)x0 * 4;
         for (int x = 0, n = x1 - x0; x < n; x++) memcpy(row + (size_t)x * 4, c4, 4);

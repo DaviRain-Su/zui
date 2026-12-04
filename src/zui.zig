@@ -126,7 +126,7 @@ pub const ButtonVariant = enum(c_int) { default = 0, secondary, primary, outline
 pub const ControlSize = enum(c_int) { md = 0, sm, lg };
 
 /// Window renderer (C `cui_renderer_kind`).
-pub const RendererKind = enum(c_int) { auto = 0, opengl, software };
+pub const RendererKind = enum(c_int) { auto = 0, opengl, software, gpu };
 /// Theme (C `cui_theme_mode`).
 pub const ThemeMode = enum(c_int) { light = 0, dark };
 /// Accent color (C `cui_accent`).
@@ -205,6 +205,62 @@ pub const AnnotationKind = enum(c_int) {
 pub const AxisUnits = enum(c_int) {
     number = 0,  // numbers, printed with the axis format (default "%g")
     hours = 1,  // hours shown as a time of day: 12.25 is 12:15, and 30 is 06:00 the next day
+};
+
+pub const BoardCap = enum(c_int) {
+    none = 0,
+    arrow = 1,  // a filled arrowhead touching the item
+    dot = 2,  // a dot on the item's edge
+};
+
+pub const BoardDash = enum(c_int) {
+    solid = 0,
+    dashed = 1,
+    dotted = 2,
+};
+
+/// ---- Board ----
+/// Board: boxes placed freely on a canvas that pans and zooms, joined by
+/// lines, for mind maps, concept maps and whiteboards. You own the items (an
+/// id and a rectangle in canvas points each) and the links; the board moves
+/// and resizes the rectangles you pass and reports what the user did.
+/// Read what it reports right after cui_board_begin, so an item you remove is
+/// not built in that frame:
+/// static cui_node_view view;
+/// if (cui_board_begin(ui, "map", &view, .height = CUI_PX(480))) {
+/// int id;
+/// while (cui_board_item_deleted(ui, &id)) remove_item(id);
+/// while (cui_board_link_removed(ui, &id)) remove_link(id);
+/// for (each item it)
+/// cui_board_item(ui, it->id, &it->rect, .tone = it->tone) {
+/// cui_inline_edit(ui, "##title", it->title, sizeof it->title);
+/// }
+/// for (each link l) cui_board_link(ui, l->id, l->from, l->to);
+/// cui_board_end(ui);
+/// }
+/// Any component goes inside an item, except another board (boards do not
+/// nest: cui_board_begin returns false inside one): it is laid out at 100%
+/// and scaled with the view, and stays interactive at any zoom. Strings and
+/// other data it shows must live until the end of the frame, as for every
+/// component.
+/// Mouse: the wheel zooms around the pointer; dragging the empty canvas pans
+/// it (Shift or Ctrl, Command on macOS, and drag draws a marquee; with .drag_selects the other
+/// way round), as do the middle button and Space and drag. Drag an item to
+/// move it with the rest of the selection, its edges and corners to resize
+/// it. Click an item or a line to select it, Shift or Ctrl (Command) to add. A
+/// hovered item shows a handle on each side: drag one onto another item to
+/// join them (cui_board_link_created), or onto the empty canvas to ask for
+/// a new item there (cui_board_link_dropped). Double-click an item or the
+/// empty canvas for cui_board_activated.
+/// Keyboard: Tab moves between items, arrows move the selection (Shift for
+/// a point), Alt and an arrow go along a line to the item joined that way,
+/// Delete removes the selection, Ctrl+A (Command+A) selects all, Esc clears, F fits,
+/// + - and 0 zoom, Shift+F10 opens the context menu. The view is the node editor's: cui_canvas_controls and
+/// cui_live_cursors work with it.
+pub const BoardPath = enum(c_int) {
+    curve = 0,  // leaves and enters the sides facing each other, in a soft curve
+    straight = 1,  // from centre to centre, cut at the edges
+    elbow = 2,  // between the sides facing each other in right angles, with rounded corners
 };
 
 pub const Cursor = enum(c_int) {
@@ -384,7 +440,9 @@ pub const HttpMethod = enum(c_int) {
 /// points, then register again. Legacy replay retains existing text-size limits.
 /// The caller owns queue limits and error policy.
 /// Key events preserve each call, including repeated down and modifier-only
-/// CUI_KEY_NONE events. File drops are not intercepted by this interface.
+/// CUI_KEY_NONE events. Touch events (cui_input_touch and cui_input_touch_move)
+/// also pass through this interface as CUI_INPUT_TOUCH and CUI_INPUT_TOUCH_MOVE.
+/// File drops are not intercepted by this interface.
 pub const InputEventKind = enum(c_int) {
     mouse_move = 0,
     mouse_button = 1,
@@ -393,6 +451,8 @@ pub const InputEventKind = enum(c_int) {
     key = 4,
     text = 5,
     focus = 6,
+    touch = 7,
+    touch_move = 8,
 };
 
 /// ---- Pipeline ----
@@ -478,7 +538,13 @@ pub const Key = enum(c_int) {
     f10 = 65,
     f11 = 66,
     f12 = 67,
-    count = 68,
+    left_bracket = 68,
+    right_bracket = 69,
+    semicolon = 70,
+    apostrophe = 71,
+    backslash = 72,
+    grave = 73,
+    count = 74,
 };
 
 pub const LoaderStyle = enum(c_int) {
@@ -678,8 +744,9 @@ pub const TextureFormat = enum(c_int) {
 /// selected keys to move them, by whole frames (hold Shift to move freely);
 /// double-click a row to add a key there (on the curve, so the motion is
 /// kept); drag a clip to move it, its ends to trim it; click a track name to
-/// select its keys. The wheel zooms time around the pointer, Shift+wheel or a
-/// sideways scroll pans, the wheel over the track list scrolls the rows, and
+/// select its keys. Wheel scrolls the track list or overflowing rows. On the
+/// time ruler or when all rows fit in the plot, it zooms at the pointer.
+/// Ctrl/Cmd+vertical wheel zooms anywhere, Shift+wheel or sideways scroll pans time, and
 /// a middle-button drag pans both ways. Hovering a key shows its time and
 /// value.
 /// Keys when focused: Left/Right step the playhead a frame (Shift: 10),
@@ -694,6 +761,17 @@ pub const TimelineRuler = enum(c_int) {
     frames = 0,  // frame numbers
     seconds = 1,  // 1.5 s
     timecode = 2,  // minutes:seconds:frames (hours too past an hour)
+};
+
+/// For a platform layer whose window_frame hook returns true: what the last frame's cui_title_bar
+/// has at x, y (window points). CUI_TITLE_BAR_CAPTION moves the window: the bar's empty space and
+/// its title. CUI_TITLE_BAR_MAXIMIZE is the maximize button, where Windows 11 offers its snap
+/// layouts. CUI_TITLE_BAR_NONE is everything else: the controls, a popup or a dialog over the bar,
+/// any point while a control is being dragged, and every point of a frame without a title bar.
+pub const TitleBarHit = enum(c_int) {
+    none = 0,
+    caption = 1,
+    maximize = 2,
 };
 
 /// Semantic colors. Use these instead of raw colors so your UI follows the
@@ -782,6 +860,14 @@ pub const VoiceState = enum(c_int) {
     thinking = 2,
     speaking = 3,
     muted = 4,
+};
+
+/// The window buttons of cui_title_bar, as cui_platform_iface.window_button receives them.
+pub const WindowButton = enum(c_int) {
+    minimize = 0,
+    maximize = 1,
+    restore = 2,
+    close = 3,
 };
 
 pub const AgentPlanOpts = struct {
@@ -918,6 +1004,51 @@ pub const BlameResult = struct {
     hovered: i32 = 0,  // commits, or -1
 };
 
+/// C `cui_board_item_opts` — An item at *rect in canvas points, moved and resized in place. A width of
+/// 0 is 160; a height of 0 follows the content. Returns true when the item is
+/// in view: build its content then and call cui_board_item_end (the macro
+/// does both); otherwise it is only drawn as a box in the minimap and its
+/// lines still meet it.
+pub const BoardItemOpts = struct {
+    fill: ?Color = null,  // background; unset: `tone`. Content keeps the theme's text colors, so pick a light fill in a light theme
+    tone: Tone = .neutral,  // background as a light tint of a tone of the theme when `fill` is unset; NEUTRAL: the surface
+    border: ?Color = null,  // unset: from the fill's tone
+    border_width: f32 = 0,  // default 1; negative for none
+    radius: f32 = 0,  // corner radius, default the theme's control radius; negative: a pill
+    pad: f32 = 0,  // space around the content, default 12
+    min_width: f32 = 0,  // resizing stops here, default 64 x 32
+    min_height: f32 = 0,  // resizing stops here, default 64 x 32
+    fixed_size: bool = false,  // the edges do not resize it
+    locked: bool = false,  // cannot be moved, resized or deleted; it can still be selected
+};
+
+/// C `cui_board_link_opts` — A line between two items, drawn under them. Returns true while it is selected.
+pub const BoardLinkOpts = struct {
+    path: BoardPath = .curve,
+    dash: BoardDash = .solid,
+    start_cap: BoardCap = .none,  // at the `from` item; default none
+    end_cap: BoardCap = .none,  // at the `to` item; default none
+    label: ?[]const u8 = null,  // text in a pill halfway along the line; `NULL` for none
+    // `label_edit` (char *): pointer field, reach it via zui.raw
+    label_cap: usize = 0,  // size of `label_edit` in bytes
+    width: f32 = 0,  // points at 100%, default 1.5
+    color: ?Color = null,  // unset: `tone`
+    tone: Tone = .neutral,  // NEUTRAL: the strong border color
+};
+
+pub const BoardOpts = struct {
+    width: Size = .fit,  // default: fill the width, 480 tall
+    height: Size = .fit,  // default: fill the width, 480 tall
+    min_zoom: f32 = 0,  // default 0.1 .. 4
+    max_zoom: f32 = 0,  // default 0.1 .. 4
+    snap: f32 = 0,  // moved and resized items land on this grid step, in canvas points, when dropped; 0 off
+    no_grid: bool = false,
+    minimap: bool = false,  // an overview in the bottom right corner; click or drag it to move there
+    drag_selects: bool = false,  // dragging the empty canvas draws a marquee and Shift and drag pans
+    read_only: bool = false,  // pan, zoom and select only: nothing moves, resizes, is deleted or joined
+    no_connect: bool = false,  // no handles on the items: lines are not made from the board
+};
+
 /// C `cui_calendar_heatmap_opts` — Calendar heatmap: one cell per day from start, weeks as columns, in five
 /// levels, with month and weekday labels and a Less / More legend.
 pub const CalendarHeatmapOpts = struct {
@@ -970,6 +1101,11 @@ pub const CanvasOpts = struct {
     component_input: bool = false,  // requires focusable; the host routes keys instead of button activation
 };
 
+/// C `cui_canvas_result` — `rect` is where the canvas was laid out in the previous frame, in window
+/// points (zero in its first frame), and `mouse` is the pointer relative to
+/// that rectangle's top-left corner. The paint callback gets this frame's final
+/// rectangle, which differs when the canvas moved or resized; for hits kept in
+/// window coordinates, use cui_mouse_pos.
 pub const CanvasResult = struct {
     rect: Rect = .{ .x = 0, .y = 0, .w = 0, .h = 0 },
     hovered: bool = false,
@@ -1773,8 +1909,9 @@ pub const FlameResult = struct {
 /// 100k spans stay fast; spans thinner than a pixel merge into a neutral run.
 /// The spans need to be valid only during the call. color_key picks the color
 /// (0: hashed from the name), so the same function keeps its color.
-/// Mouse: the wheel zooms around the pointer, Shift+wheel or a sideways scroll
-/// pans, drag pans (sideways and, for deep stacks, up and down). Click selects
+/// Mouse: wheel scrolls overflowing rows; on the ruler or when all rows fit it
+/// zooms at the pointer. Ctrl/Cmd+vertical wheel zooms; Shift+wheel or a sideways
+/// scroll pans time. Drag pans sideways and up/down. Click selects
 /// a span (empty space clears), double-click zooms to fit it (on empty space:
 /// fits everything). Hover shows a tooltip: name, duration and its share of
 /// the parent (or of the view, at depth 0).
@@ -1942,6 +2079,7 @@ pub const GridColumn = struct {
     sortable: bool = false,
     fixed: bool = false,  // not resizable
     priority: i32 = 0,  // 0 always shown; when the grid is too narrow, columns with a priority hide, the highest number first, until the rest fit
+    descending_first: bool = false,  // the first click sorts high to low, as counts, sizes and dates are read
 };
 
 pub const GridOpts = struct {
@@ -2105,12 +2243,13 @@ pub const InlineEditOpts = struct {
 
 pub const InputEvent = struct {
     kind: InputEventKind = .mouse_move,
-    position: Vec2 = .{ .x = 0, .y = 0 },  // mouse move only
+    position: Vec2 = .{ .x = 0, .y = 0 },  // mouse move and touch only
     delta: Vec2 = .{ .x = 0, .y = 0 },  // scroll only, same units as cui_input_scroll
     button: MouseButton = .left,  // mouse button only
     key: Key = .none,  // key only
     mods: i32 = 0,  // key only; track modifier-only events too
-    down: bool = false,  // key/button only
+    finger: i32 = 0,  // touch only
+    down: bool = false,  // key/button/touch only
     focused: bool = false,  // window focus only
     text: ?[]const u8 = null,  // text only; NUL terminated, borrowed
 };
@@ -2142,6 +2281,7 @@ pub const InspectorOpts = struct {
 pub const JsonOpts = struct {
     expand_depth: i32 = 0,  // levels of the tree that start open, default 2
     max_height: f32 = 0,  // points; taller content scrolls. 0 shows everything
+    max_nodes: i32 = 0,  // the most values a document may hold before it shows as too large, default 4096
 };
 
 pub const KanbanColumnOpts = struct {
@@ -2430,6 +2570,7 @@ pub const MetricOpts = struct {
     icon: ?[]const u8 = null,
     width: Size = .fit,
     lower_is_better: bool = false,  // build times, errors, latency: a fall is good news, shown in green
+    color: ?Color = null,  // the value's color, e.g. CUI_COLOR_DANGER while a count needs attention; unset: the text color
 };
 
 /// C `cui_model` — Model picker: the current model on a button; a list with details opens.
@@ -2686,6 +2827,8 @@ pub const PlatformIface = struct {
     // `void (*set_cursor)(void *user, cui_cursor cursor)`: function-pointer field, set via zui.raw if needed
     // `void (*set_text_input_rect)(void *user, cui_rect caret)`: function-pointer field, set via zui.raw if needed
     // `bool (*draw_emoji)(void *user, const char *utf8, int len, int px, unsigned char *rgba)`: function-pointer field, set via zui.raw if needed
+    // `bool (*window_frame)(void *user, cui_window_frame *frame)`: function-pointer field, set via zui.raw if needed
+    // `void (*window_button)(void *user, cui_window_button button)`: function-pointer field, set via zui.raw if needed
 };
 
 /// C `cui_popover_opts` — Popover anchored to the previous component. Toggle it with
@@ -3298,6 +3441,7 @@ pub const TableColumn = struct {
     width: Size = .fit,  // default fill
     @"align": TextAlign = .start,
     sortable: bool = false,
+    descending_first: bool = false,  // the first click sorts high to low, as counts, sizes and dates are read
 };
 
 pub const TableOpts = struct {
@@ -3569,6 +3713,29 @@ pub const TimelineView = struct {
     scroll: f32 = 0,  // rows scrolled off the top, in points
 };
 
+/// C `cui_title_bar_opts` — Title bar: the top row of a window that draws its own title bar (cui_app_desc.custom_title_bar),
+/// with an optional icon and title, then the app's controls, and the window buttons (minimize,
+/// maximize or restore, close) at the end. Its empty space and its title move the window, and a
+/// double click there maximizes or restores it, as on the system's title bar. The bar is 40 points
+/// high: give the controls in it CUI_SIZE_SM. Like the other bars it has no fill of its own and a
+/// hairline under it. The title and the window buttons dim while the window is in the background.
+/// Where the system draws the title bar (macOS, X11, Wayland, SDL2, GLFW, an app without custom_title_bar)
+/// it is the same bar without window buttons, so one layout serves both.
+/// A sidebar can reach up into the title bar: put a segment with .no_window_buttons at the top of
+/// the sidebar and the main one at the top of the content beside it. Each segment moves the
+/// window; up to four make up the title bar of one frame.
+/// cui_title_bar(ui, "title", .icon = CUI_ICON_NOTEBOOK_PEN, .title = "Notes") {
+/// cui_search(ui, "find", query, sizeof query, .size = CUI_SIZE_SM, .width = CUI_PX(240));
+/// cui_spacer(ui);
+/// if (cui_icon_button(ui, CUI_ICON_SETTINGS, .size = CUI_SIZE_SM, .tooltip = "Settings")) ...
+/// }
+pub const TitleBarOpts = struct {
+    icon: ?[]const u8 = null,  // before the title, in the accent color
+    title: ?[]const u8 = null,  // the app's or the document's name
+    no_border: bool = false,  // no hairline under the bar
+    no_window_buttons: bool = false,  // a segment over a sidebar: the window buttons are in another one
+};
+
 pub const ToastOpts = struct {
     description: ?[]const u8 = null,
     tone: Tone = .neutral,
@@ -3715,8 +3882,7 @@ pub const TreeTableEvents = struct {
     load: []const i32 = &.{},  // nodes to load children for (each now has CUI_TREE_LOADING), valid this frame
     selection_changed: bool = false,  // a node's `CUI_TREE_SELECTED` flag changed this frame
     sort_changed: bool = false,  // re-sort every sibling list by *sort
-    // `dropped` (const int *): pointer field, reach it via zui.raw
-    drop_count: i32 = 0,  // number of nodes in `dropped`, 0 without a drop
+    dropped: []const i32 = &.{},  // nodes dropped this frame (.draggable), in tree order, none inside another; valid this frame
     drop_target: i32 = 0,  // they go CUI_TREE_DROP_BEFORE, _INSIDE (as the last children) or _AFTER this node, else -1
     drop_where: i32 = 0,  // they go CUI_TREE_DROP_BEFORE, _INSIDE (as the last children) or _AFTER this node, else -1
 };
@@ -3900,6 +4066,21 @@ fn zui_end_adapter_accordion_end(h: ?*c.cui_ctx) callconv(.c) void {
 }
 
 
+fn zui_end_adapter_board_end(h: ?*c.cui_ctx) callconv(.c) void {
+    _ = c.cui_board_end(h);
+}
+
+
+fn zui_end_adapter_board_item_end(h: ?*c.cui_ctx) callconv(.c) void {
+    _ = c.cui_board_item_end(h);
+}
+
+
+fn zui_end_adapter_board_menu_end(h: ?*c.cui_ctx) callconv(.c) void {
+    _ = c.cui_board_menu_end(h);
+}
+
+
 fn zui_end_adapter_button_group_end(h: ?*c.cui_ctx) callconv(.c) void {
     _ = c.cui_button_group_end(h);
 }
@@ -4070,6 +4251,11 @@ fn zui_end_adapter_table_end(h: ?*c.cui_ctx) callconv(.c) void {
 }
 
 
+fn zui_end_adapter_title_bar_end(h: ?*c.cui_ctx) callconv(.c) void {
+    _ = c.cui_title_bar_end(h);
+}
+
+
 fn zui_end_adapter_toolbar_end(h: ?*c.cui_ctx) callconv(.c) void {
     _ = c.cui_toolbar_end(h);
 }
@@ -4087,6 +4273,11 @@ fn zui_end_adapter_tree_end(h: ?*c.cui_ctx) callconv(.c) void {
 
 fn zui_end_adapter_tree_table_end(h: ?*c.cui_ctx) callconv(.c) void {
     _ = c.cui_tree_table_end(h);
+}
+
+
+fn zui_end_adapter_tree_table_menu_end(h: ?*c.cui_ctx) callconv(.c) void {
+    _ = c.cui_tree_table_menu_end(h);
 }
 
 
@@ -4136,8 +4327,8 @@ pub fn date_today() Date {
 /// first top level node. A target that is one of the nodes or inside one,
 /// or a node listed twice, moves nothing. Flags stay as they are: open the target yourself if you
 /// want the moved nodes in view.
-pub fn tree_move(nodes: []c.cui_tree_node, root: i32, move: []const i32, move_count: i32, target: i32, where: i32) i32 {
-    return c.cui_tree_move(@ptrCast(nodes.ptr), @intCast(nodes.len), root, move.ptr, move_count, target, where);
+pub fn tree_move(nodes: []c.cui_tree_node, root: i32, move: []const i32, target: i32, where: i32) i32 {
+    return c.cui_tree_move(@ptrCast(nodes.ptr), @intCast(nodes.len), root, move.ptr, @intCast(move.len), target, where);
 }
 
 
@@ -4405,6 +4596,7 @@ pub const TextOpts = struct {
     /// single line, ellipsis when it does not fit
     nowrap: bool = false,
     tabular: bool = false,
+    selectable: bool = false,
     width: Size = .fit,
     /// multiplier, 0 = default 1.45
     line_height: f32 = 0,
@@ -4459,6 +4651,8 @@ pub const InputOpts = struct {
 
 /// C `cui_slider_opts`.
 pub const SliderOpts = struct {
+    /// 0 = continuous
+    step: f32 = 0,
     show_value: bool = false,
     /// printf format for the value, e.g. "%d pts"; default "%.0f"
     format: ?[]const u8 = null,
@@ -4667,7 +4861,14 @@ pub const Ui = struct {
         c.cui_push_disabled(self.h, disabled);
     }
 
-    /// Closes the innermost open scope (container, id or disabled scope).
+    /// Restricts Tab / Shift+Tab navigation to widgets built inside the active
+    /// scope until the matching `ui.end()` (C `cui_focus_scope`).
+    pub fn pushFocusScope(self: *Ui, id: u32, active: bool) void {
+        self.pushEnd(c.cui_pop_focus_scope);
+        c.cui_push_focus_scope(self.h, id, active);
+    }
+
+    /// Closes the innermost open scope (container, id, disabled or focus scope).
     /// The intended use is `defer ui.end();` right after opening one.
     pub fn end(self: *Ui) void {
         if (self.depth == 0)
@@ -4690,6 +4891,25 @@ pub const Ui = struct {
     pub fn state(self: *Ui, comptime T: type, id: u32) *T {
         const p = c.cui_state(self.h, id, @sizeOf(T));
         return @ptrCast(@alignCast(p));
+    }
+
+    /// Zero-initialized frame-scoped slice valid until the next `beginFrame`
+    /// (C `cui_frame_alloc`). Useful for temporary data passed into deferred
+    /// `canvas` / `canvasEx` paint callbacks without heap churn.
+    pub fn frameAlloc(self: *Ui, comptime T: type, count: usize) ?[]T {
+        if (count == 0) return &.{};
+        const bytes = std.math.mul(usize, count, @sizeOf(T)) catch return null;
+        const align_t = @alignOf(T);
+        if (align_t <= 8) {
+            const p = c.cui_frame_alloc(self.h, bytes) orelse return null;
+            const typed: [*]T = @ptrCast(@alignCast(p));
+            return typed[0..count];
+        }
+        const total = std.math.add(usize, bytes, align_t - 1) catch return null;
+        const p = c.cui_frame_alloc(self.h, total) orelse return null;
+        const addr = std.mem.alignForward(usize, @intFromPtr(p), align_t);
+        const typed: [*]T = @ptrFromInt(addr);
+        return typed[0..count];
     }
 
     /// Builds a NUL-terminated pointer array in the frame arena
@@ -4770,10 +4990,52 @@ pub const Ui = struct {
         c.cui_input_text(self.h, self.tmpStr(utf8).ptr);
     }
 
-    /// Key event. `key_code` is a C `cui_key` value (see zui.raw; the
-    /// constants live at `zui.raw.cui_key.CUI_KEY_*` or as raw ints).
-    pub fn key(self: *Ui, key_code: c.cui_key, down: bool, mods: c_int) void {
-        c.cui_input_key(self.h, key_code, down, mods);
+    /// Key event (C `cui_input_key`).
+    pub fn key(self: *Ui, key_code: Key, down: bool, mods: i32) void {
+        c.cui_input_key(self.h, enumOrInt(c.cui_key, key_code), down, mods);
+    }
+
+    /// Installs an application-owned input hook that runs before CUI's legacy
+    /// aggregation (C `cui_set_input_hook`). Return `true` to consume the event
+    /// or `false` to preserve default widget behavior. `user` must be a pointer
+    /// that stays valid until `clearInputHook()` is called.
+    /// `hook_fn` is `fn (InputEvent, @TypeOf(user)) bool`.
+    pub fn setInputHook(self: *Ui, user: anytype, comptime hook_fn: anytype) void {
+        const User = @TypeOf(user);
+        comptime {
+            const ti = @typeInfo(User);
+            if (ti != .pointer or ti.pointer.size != .one)
+                @compileError("zui.Ui.setInputHook: `user` must be a single-item pointer that outlives the hook");
+        }
+        const Tramp = struct {
+            fn call(_: ?*c.cui_ctx, ev: [*c]const c.cui_input_event, u: ?*anyopaque) callconv(.c) bool {
+                const typed: User = @ptrCast(@alignCast(u.?));
+                return @call(.auto, hook_fn, .{ cvtBackStruct(InputEvent, ev[0]), typed });
+            }
+        };
+        c.cui_set_input_hook(self.h, Tramp.call, @ptrCast(@constCast(user)));
+    }
+
+    /// Removes any installed input hook (C `cui_set_input_hook(ui, NULL, NULL)`).
+    pub fn clearInputHook(self: *Ui) void {
+        c.cui_set_input_hook(self.h, null, null);
+    }
+
+    /// Dispatches one captured KEY, TEXT or FOCUS event after `beginFrame` and
+    /// before component submission (C `cui_dispatch_input`).
+    /// `route_fn` is `fn (*Ui, InputEvent, @TypeOf(ctx)) bool`.
+    pub fn dispatchInput(self: *Ui, event: InputEvent, ctx: anytype, comptime route_fn: anytype) void {
+        const Ctx = @TypeOf(ctx);
+        const Blob = struct { ui: *Ui, ctx: Ctx };
+        const Tramp = struct {
+            fn call(_: ?*c.cui_ctx, u: ?*anyopaque, ev: [*c]const c.cui_input_event) callconv(.c) bool {
+                const b: *Blob = @ptrCast(@alignCast(u.?));
+                return @call(.auto, route_fn, .{ b.ui, cvtBackStruct(InputEvent, ev[0]), b.ctx });
+            }
+        };
+        const ev_c = self.cvtOpts(c.cui_input_event, event);
+        var blob = Blob{ .ui = self, .ctx = ctx };
+        c.cui_dispatch_input(self.h, &ev_c, Tramp.call, &blob);
     }
 
     // ---- text -----------------------------------------------------------------
@@ -4909,6 +5171,20 @@ pub const Ui = struct {
         ctx: anytype,
         comptime paint_fn: anytype,
     ) CanvasResult {
+        return self.canvasEx(id, width, height, .{}, ctx, paint_fn);
+    }
+
+    /// Like `canvas`, with `CanvasOpts` (keyboard focus / component input routing,
+    /// C `cui_canvas_ex`).
+    pub fn canvasEx(
+        self: *Ui,
+        id: []const u8,
+        width: Size,
+        height: Size,
+        opts: CanvasOpts,
+        ctx: anytype,
+        comptime paint_fn: anytype,
+    ) CanvasResult {
         const Ctx = @TypeOf(ctx);
         const Blob = struct { ui: *Ui, ctx: Ctx };
         const T = struct {
@@ -4921,7 +5197,8 @@ pub const Ui = struct {
         var blob = Blob{ .ui = self, .ctx = ctx };
         const w_c = width.toC();
         const h_c = height.toC();
-        const r = c.cui_canvas(self.h, self.tmpStr(id).ptr, w_c, h_c, T.call, &blob, @sizeOf(Blob));
+        const opts_c = self.cvtOpts(c.cui_canvas_opts, opts);
+        const r = c.cui_canvas_ex(self.h, self.tmpStr(id).ptr, w_c, h_c, T.call, &blob, @sizeOf(Blob), &opts_c);
         return cvtBackStruct(CanvasResult, r);
     }
 
@@ -4966,12 +5243,52 @@ pub fn key_action_down(self: *Ui, key_arg: Key) bool {
     return c.cui_key_action_down(self.h, enumOrInt(c.cui_key, key_arg));
 }
 
+pub fn input_touch(self: *Ui, finger: i32, down: bool, x: f32, y: f32) void {
+    c.cui_input_touch(self.h, finger, down, x, y);
+}
+
+pub fn input_touch_move(self: *Ui, finger: i32, x: f32, y: f32) void {
+    c.cui_input_touch_move(self.h, finger, x, y);
+}
+
+pub fn input_touch_cancel(self: *Ui, finger: i32) void {
+    c.cui_input_touch_cancel(self.h, finger);
+}
+
+/// Touches this frame: count, per-finger state and position; finger -1 reads
+/// the first active touch (the one that landed earliest), and on the frame the
+/// last finger lifts, that finger. A finger that lifted this frame keeps its
+/// last position in cui_touch_pos for that frame, so a tap can be placed.
+pub fn touch_count(self: *Ui) i32 {
+    return c.cui_touch_count(self.h);
+}
+
+pub fn touch_down(self: *Ui, finger: i32) bool {
+    return c.cui_touch_down(self.h, finger);
+}
+
+pub fn touch_pressed(self: *Ui, finger: i32) bool {
+    return c.cui_touch_pressed(self.h, finger);
+}
+
+pub fn touch_released(self: *Ui, finger: i32) bool {
+    return c.cui_touch_released(self.h, finger);
+}
+
+pub fn touch_pos(self: *Ui, finger: i32) Vec2 {
+    return vecFromC(c.cui_touch_pos(self.h, finger));
+}
+
 pub fn dropped_file(self: *Ui, index: i32) []const u8 {
     return spanOrEmpty(c.cui_dropped_file(self.h, index));
 }
 
 pub fn file_drag_active(self: *Ui) bool {
     return c.cui_file_drag_active(self.h);
+}
+
+pub fn title_bar_hit_test(self: *Ui, x: f32, y: f32) TitleBarHit {
+    return @enumFromInt(enumToInt(c.cui_title_bar_hit_test(self.h, x, y)));
 }
 
 /// Request a cursor during component submission or painting. The last request
@@ -5027,7 +5344,8 @@ pub fn mouse_clicked(self: *Ui, b: MouseButton) bool {
 }
 
 /// True when a text field has keyboard focus (so the app should not treat
-/// typing as shortcuts).
+/// typing as shortcuts). Safe to call at any point in a frame, including before
+/// the focused text field is built.
 pub fn wants_keyboard(self: *Ui) bool {
     return c.cui_wants_keyboard(self.h);
 }
@@ -5095,22 +5413,19 @@ pub fn font_add_fallback(self: *Ui, font: i32, fallback: i32) void {
 }
 
 /// CUI_TEXT_SHAPING optionally shapes static RTL lines; see docs/integration.md.
-/// Container direction sets the paragraph base. Editing and explicit bidi formatting
-/// are unsupported; the shaper implements an experimental OpenType subset.
+/// Container direction sets the paragraph base. A single-line text field edits
+/// right-to-left and mixed text by reading order; text areas, IME composition and explicit
+/// bidi formatting are unsupported; the shaper implements an experimental OpenType subset.
 pub fn measure_text(self: *Ui, font: i32, size_arg: f32, s: []const u8) TextMetrics {
     return cvtBackStruct(TextMetrics, c.cui_measure_text(self.h, font, size_arg, s.ptr, @intCast(s.len)));
 }
 
-/// Restrict Tab / Shift+Tab navigation to widgets built inside the active scope
-/// (for example, the focused pane in a multi-pane workspace). An inactive scope
-/// and its descendants remain clickable but outside the Tab order. With no active
-/// scope, Tab visits unscoped controls. An open modal takes precedence.
-pub fn push_focus_scope(self: *Ui, id: u32, active: bool) void {
-    c.cui_push_focus_scope(self.h, id, active);
-}
-
-pub fn pop_focus_scope(self: *Ui) void {
-    c.cui_pop_focus_scope(self.h);
+/// Scrolls the area the least that shows `row` (any id from cui_box_begin, cui_last_id or
+/// cui_make_id), comparing both rectangles from the latest layout: nothing when the row is
+/// wholly in view or either rectangle is not known yet, else just enough to show its clipped
+/// edge; a row taller than the view gets its top at the top. For keyboard selection in a list.
+pub fn scroll_reveal(self: *Ui, scroll_id: []const u8, row_arg: u32) void {
+    c.cui_scroll_reveal(self.h, self.tmpStr(scroll_id).ptr, row_arg);
 }
 
 pub fn label_text(self: *Ui, s: []const u8) void {
@@ -5275,7 +5590,7 @@ pub fn dialog(self: *Ui, title: []const u8, open: *bool, opts: DialogOpts) bool 
 /// A right-aligned row for dialog actions.
 pub fn dialog_footer(self: *Ui) void {
     self.pushEnd(zui_end_adapter_dialog_footer_end);
-c.cui_dialog_footer_begin(self.h);
+    c.cui_dialog_footer_begin(self.h);
 }
 
 pub fn sheet(self: *Ui, title: []const u8, open: *bool, opts: SheetOpts) bool {
@@ -5325,7 +5640,7 @@ pub fn skeleton(self: *Ui, width: Size, height: f32) void {
 pub fn skeleton_group(self: *Ui, opts: SkeletonGroupOpts) void {
     const opts_c = self.cvtOpts(c.cui_skeleton_group_opts, opts);
     self.pushEnd(zui_end_adapter_skeleton_group_end);
-c.cui_skeleton_group_begin_ex(self.h, &opts_c);
+    c.cui_skeleton_group_begin_ex(self.h, &opts_c);
 }
 
 pub fn badge(self: *Ui, s: []const u8, opts: BadgeOpts) void {
@@ -5389,7 +5704,7 @@ pub fn list_item(self: *Ui, title: []const u8, opts: ListItemOpts) bool {
 pub fn virtual_list(self: *Ui, id: []const u8, count: i32, row_height: f32, height: Size, first: *i32, last: *i32) void {
     const zp4_c = height.toC();
     self.pushEnd(zui_end_adapter_virtual_list_end);
-c.cui_virtual_list_begin(self.h, self.tmpStr(id).ptr, count, row_height, zp4_c, @ptrCast(first), @ptrCast(last));
+    c.cui_virtual_list_begin(self.h, self.tmpStr(id).ptr, count, row_height, zp4_c, @ptrCast(first), @ptrCast(last));
 }
 
 pub fn table(self: *Ui, id: []const u8, columns: []const TableColumn, opts: TableOpts) bool {
@@ -5403,6 +5718,13 @@ pub fn table(self: *Ui, id: []const u8, columns: []const TableColumn, opts: Tabl
 /// Begin a row. Returns true when the row is clicked.
 pub fn table_row(self: *Ui, selected: bool) bool {
     return c.cui_table_row(self.h, selected);
+}
+
+/// Inside a cui_table block: keeps row `row` (0 for the first cui_table_row
+/// call) in view with the least movement, as cui_scroll_reveal does, from the latest layout.
+/// Only a table with `height` scrolls; others, and a row not laid out yet, are left alone.
+pub fn table_reveal_row(self: *Ui, row_arg: i32) void {
+    c.cui_table_reveal_row(self.h, row_arg);
 }
 
 /// Next cell; put any components inside, or use cui_table_cell_text.
@@ -5478,9 +5800,12 @@ pub fn image_viewer(self: *Ui, id: []const u8, tex: usize, image_w: i32, image_h
 }
 
 /// Returns true when the crop changed.
-pub fn cropper(self: *Ui, id: []const u8, tex: usize, image_w: i32, image_h: i32, crop: *i32, opts: CropperOpts) bool {
+pub fn cropper(self: *Ui, id: []const u8, tex: usize, image_w: i32, image_h: i32, crop: *Rect, opts: CropperOpts) bool {
+    var zp5_c: c.cui_rect = rectToC(crop.*);
     const opts_c = self.cvtOpts(c.cui_cropper_opts, opts);
-    return c.cui_cropper_ex(self.h, self.tmpStr(id).ptr, tex, image_w, image_h, @ptrCast(crop), &opts_c);
+    const result = c.cui_cropper_ex(self.h, self.tmpStr(id).ptr, tex, image_w, image_h, &zp5_c, &opts_c);
+    crop.* = rectFromC(zp5_c);
+    return result;
 }
 
 /// Spotlight style command palette. Returns the index of the chosen command,
@@ -5488,6 +5813,13 @@ pub fn cropper(self: *Ui, id: []const u8, tex: usize, image_w: i32, image_h: i32
 pub fn command_palette(self: *Ui, open: *bool, commands: []const Command) i32 {
     const zp2_c = self.structArr(c.cui_command, commands);
     return c.cui_command_palette(self.h, open, zp2_c, @intCast(commands.len));
+}
+
+/// The text typed into the palette's search field, or "" while it is closed. Call it in the same
+/// id scope as cui_command_palette; before that call it is the text as of the last frame. The
+/// string is the palette's own and changes with its next call.
+pub fn command_palette_query(self: *Ui) []const u8 {
+    return spanOrEmpty(c.cui_command_palette_query(self.h));
 }
 
 pub fn radio_cards(self: *Ui, id: []const u8, choices: []const Choice, index: *i32, opts: RadioCardsOpts) bool {
@@ -5512,7 +5844,7 @@ pub fn otp_input(self: *Ui, id: []const u8, code_arg: []u8, length: i32) bool {
 /// Connected buttons. Put buttons between begin and end.
 pub fn button_group(self: *Ui) void {
     self.pushEnd(zui_end_adapter_button_group_end);
-c.cui_button_group_begin(self.h);
+    c.cui_button_group_begin(self.h);
 }
 
 /// Icon button that copies text to the clipboard and confirms with a check.
@@ -5542,12 +5874,12 @@ pub fn timeline_item(self: *Ui, title: []const u8, opts: TimelineOpts) void {
 /// Returns true on the frame the order changes.
 pub fn reorder(self: *Ui, id: []const u8, order: *i32, count: i32) void {
     self.pushEnd(zui_end_adapter_reorder_end);
-c.cui_reorder_begin(self.h, self.tmpStr(id).ptr, @ptrCast(order), count);
+    c.cui_reorder_begin(self.h, self.tmpStr(id).ptr, @ptrCast(order), count);
 }
 
 pub fn reorder_item(self: *Ui, position: i32) void {
     self.pushEnd(zui_end_adapter_reorder_item_end);
-c.cui_reorder_item_begin(self.h, position);
+    c.cui_reorder_item_begin(self.h, position);
 }
 
 /// Circular progress with the value in the middle.
@@ -5616,7 +5948,7 @@ pub fn swipe_item(self: *Ui, id: []const u8, left: []const SwipeAction, right: [
     const zp2_c = self.structArr(c.cui_swipe_action, left);
     const zp4_c = self.structArr(c.cui_swipe_action, right);
     self.pushEnd(zui_end_adapter_swipe_item_end);
-c.cui_swipe_item_begin(self.h, self.tmpStr(id).ptr, zp2_c, @intCast(left.len), zp4_c, @intCast(right.len));
+    c.cui_swipe_item_begin(self.h, self.tmpStr(id).ptr, zp2_c, @intCast(left.len), zp4_c, @intCast(right.len));
 }
 
 /// Returns a visible range for the current row count, even after the grid shrinks.
@@ -5624,7 +5956,7 @@ pub fn data_grid(self: *Ui, id: []const u8, columns: []const GridColumn, row_cou
     const zp2_c = self.structArr(c.cui_grid_column, columns);
     const opts_c = self.cvtOpts(c.cui_grid_opts, opts);
     self.pushEnd(zui_end_adapter_data_grid_end);
-_ = c.cui_data_grid_begin_ex(self.h, self.tmpStr(id).ptr, zp2_c, @intCast(columns.len), row_count, @ptrCast(first), @ptrCast(last), &opts_c);
+    _ = c.cui_data_grid_begin_ex(self.h, self.tmpStr(id).ptr, zp2_c, @intCast(columns.len), row_count, @ptrCast(first), @ptrCast(last), &opts_c);
 }
 
 pub fn data_grid_row(self: *Ui, row_arg: i32) bool {
@@ -5665,7 +5997,7 @@ pub fn tree_table(self: *Ui, id: []const u8, columns: []const GridColumn, nodes:
     const zp2_c = self.structArr(c.cui_grid_column, columns);
     const opts_c = self.cvtOpts(c.cui_tree_table_opts, opts);
     self.pushEnd(zui_end_adapter_tree_table_end);
-c.cui_tree_table_begin_ex(self.h, self.tmpStr(id).ptr, zp2_c, @intCast(columns.len), @ptrCast(nodes.ptr), @intCast(nodes.len), &opts_c);
+    c.cui_tree_table_begin_ex(self.h, self.tmpStr(id).ptr, zp2_c, @intCast(columns.len), @ptrCast(nodes.ptr), @intCast(nodes.len), &opts_c);
 }
 
 /// The next row in view: returns its node, or -1 when done. Then build its
@@ -5684,6 +6016,15 @@ pub fn tree_table_depth(self: *Ui) i32 {
     return c.cui_tree_table_depth(self.h);
 }
 
+/// The context menu of table `id` (after cui_tree_table_end): true while it
+/// is open, with the node it was opened for in *node; fill it with
+/// cui_menu_item and friends, then call cui_tree_table_menu_end.
+pub fn tree_table_menu(self: *Ui, id: []const u8, node_arg: *i32) bool {
+    if (!(c.cui_tree_table_menu_begin(self.h, self.tmpStr(id).ptr, @ptrCast(node_arg)))) return false;
+    self.pushEnd(zui_end_adapter_tree_table_menu_end);
+    return true;
+}
+
 pub fn path_bar(self: *Ui, id: []const u8, segments: []const []const u8, opts: PathBarOpts) PathBarResult {
     const zp2_c = self.strArr(segments);
     const opts_c = self.cvtOpts(c.cui_path_bar_opts, opts);
@@ -5692,9 +6033,10 @@ pub fn path_bar(self: *Ui, id: []const u8, segments: []const []const u8, opts: P
 
 /// True while the menu of separator *segment is showing: build menu items
 /// for the children of that segment, then call cui_path_bar_menu_end.
-pub fn path_bar_menu(self: *Ui, id: []const u8, segment: *i32) void {
+pub fn path_bar_menu(self: *Ui, id: []const u8, segment: *i32) bool {
+    if (!(c.cui_path_bar_menu_begin(self.h, self.tmpStr(id).ptr, @ptrCast(segment)))) return false;
     self.pushEnd(zui_end_adapter_path_bar_menu_end);
-_ = c.cui_path_bar_menu_begin(self.h, self.tmpStr(id).ptr, @ptrCast(segment));
+    return true;
 }
 
 /// path: the folder shown, yours; the browser writes it as you move around.
@@ -5718,6 +6060,20 @@ pub fn code_block(self: *Ui, id: []const u8, code_arg: []const u8, opts: CodeOpt
 pub fn json_view(self: *Ui, id: []const u8, json: []const u8, opts: JsonOpts) bool {
     const opts_c = self.cvtOpts(c.cui_json_opts, opts);
     return c.cui_json_view_ex(self.h, self.tmpStr(id).ptr, self.tmpStr(json).ptr, &opts_c);
+}
+
+/// The node a click selected in the JSON viewer, NULL until one is. Its path is dotted keys with
+/// [i] for array items, ["..."] for a key that isn't a plain name, and "" for the root:
+/// "items[2].name". Its value is a string's text without the quotes and with its escapes
+/// decoded, a number, true, false or null as written, or the JSON text of an object or array.
+/// Call them in the same id scope as cui_json_view. Before that call in a frame they answer the
+/// selection as of the last frame. The strings are the viewer's own and change with its next call.
+pub fn json_view_selected_path(self: *Ui, id: []const u8) []const u8 {
+    return spanOrEmpty(c.cui_json_view_selected_path(self.h, self.tmpStr(id).ptr));
+}
+
+pub fn json_view_selected_value(self: *Ui, id: []const u8) []const u8 {
+    return spanOrEmpty(c.cui_json_view_selected_value(self.h, self.tmpStr(id).ptr));
 }
 
 pub fn markdown(self: *Ui, id: []const u8, s: []const u8, opts: MarkdownOpts) MarkdownResult {
@@ -5781,12 +6137,12 @@ pub fn presence(self: *Ui, id: []const u8, users: []const PresenceUser, max_visi
 pub fn carousel(self: *Ui, id: []const u8, count: i32, index: *i32, opts: CarouselOpts) void {
     const opts_c = self.cvtOpts(c.cui_carousel_opts, opts);
     self.pushEnd(zui_end_adapter_carousel_end);
-_ = c.cui_carousel_begin(self.h, self.tmpStr(id).ptr, count, @ptrCast(index), &opts_c);
+    _ = c.cui_carousel_begin(self.h, self.tmpStr(id).ptr, count, @ptrCast(index), &opts_c);
 }
 
 pub fn carousel_slide(self: *Ui) void {
     self.pushEnd(zui_end_adapter_carousel_slide_end);
-c.cui_carousel_slide_begin(self.h);
+    c.cui_carousel_slide_begin(self.h);
 }
 
 pub fn image_compare(self: *Ui, id: []const u8, before: usize, after: usize, pos: *f32, opts: CompareOpts) bool {
@@ -5797,12 +6153,12 @@ pub fn image_compare(self: *Ui, id: []const u8, before: usize, after: usize, pos
 pub fn card_stack(self: *Ui, id: []const u8, count: i32, opts: CardStackOpts) void {
     const opts_c = self.cvtOpts(c.cui_card_stack_opts, opts);
     self.pushEnd(zui_end_adapter_card_stack_end);
-c.cui_card_stack_begin(self.h, self.tmpStr(id).ptr, count, &opts_c);
+    c.cui_card_stack_begin(self.h, self.tmpStr(id).ptr, count, &opts_c);
 }
 
 pub fn card_stack_item(self: *Ui, depth: i32) void {
     self.pushEnd(zui_end_adapter_card_stack_item_end);
-c.cui_card_stack_item_begin(self.h, depth);
+    c.cui_card_stack_item_begin(self.h, depth);
 }
 
 pub fn counter(self: *Ui, id: []const u8, value: f64, opts: CounterOpts) void {
@@ -5938,7 +6294,7 @@ pub fn gradient_text(self: *Ui, s: []const u8, opts: GradientTextOpts) void {
 pub fn spotlight(self: *Ui, id: []const u8, opts: SpotlightOpts) void {
     const opts_c = self.cvtOpts(c.cui_spotlight_opts, opts);
     self.pushEnd(zui_end_adapter_spotlight_end);
-c.cui_spotlight_begin(self.h, self.tmpStr(id).ptr, &opts_c);
+    c.cui_spotlight_begin(self.h, self.tmpStr(id).ptr, &opts_c);
 }
 
 pub fn loader(self: *Ui, opts: LoaderOpts) void {
@@ -5949,7 +6305,7 @@ pub fn loader(self: *Ui, opts: LoaderOpts) void {
 pub fn dock(self: *Ui, id: []const u8, opts: DockOpts) void {
     const opts_c = self.cvtOpts(c.cui_dock_opts, opts);
     self.pushEnd(zui_end_adapter_dock_end);
-c.cui_dock_begin(self.h, self.tmpStr(id).ptr, &opts_c);
+    c.cui_dock_begin(self.h, self.tmpStr(id).ptr, &opts_c);
 }
 
 pub fn dock_item(self: *Ui, icon_name: []const u8, label: []const u8, opts: DockItemOpts) bool {
@@ -6064,12 +6420,12 @@ pub fn kanban_begin(self: *Ui, id: []const u8) void {
 pub fn kanban_column(self: *Ui, title: []const u8, card_count: i32, opts: KanbanColumnOpts) void {
     const opts_c = self.cvtOpts(c.cui_kanban_column_opts, opts);
     self.pushEnd(zui_end_adapter_kanban_column_end);
-_ = c.cui_kanban_column_begin_ex(self.h, self.tmpStr(title).ptr, card_count, &opts_c);
+    _ = c.cui_kanban_column_begin_ex(self.h, self.tmpStr(title).ptr, card_count, &opts_c);
 }
 
 pub fn kanban_card(self: *Ui, card_id: i32) void {
     self.pushEnd(zui_end_adapter_kanban_card_end);
-_ = c.cui_kanban_card_begin(self.h, card_id);
+    _ = c.cui_kanban_card_begin(self.h, card_id);
 }
 
 pub fn kanban_end(self: *Ui, move: *c.cui_kanban_move) bool {
@@ -6152,7 +6508,7 @@ pub fn checklist(self: *Ui, id: []const u8, steps: []c.cui_check_step, opts: Che
 pub fn veil(self: *Ui, id: []const u8, revealed: *bool, opts: VeilOpts) void {
     const opts_c = self.cvtOpts(c.cui_veil_opts, opts);
     self.pushEnd(zui_end_adapter_veil_end);
-_ = c.cui_veil_begin_ex(self.h, self.tmpStr(id).ptr, revealed, &opts_c);
+    _ = c.cui_veil_begin_ex(self.h, self.tmpStr(id).ptr, revealed, &opts_c);
 }
 
 pub fn multi_select(self: *Ui, id: []const u8, items: []const []const u8, selected: *bool, opts: MultiSelectOpts) bool {
@@ -6259,16 +6615,17 @@ pub fn shortcut_label(self: *Ui, combo: KeyCombo) []const u8 {
     return spanOrEmpty(c.cui_shortcut_label(self.h, zp1_c));
 }
 
-pub fn node_editor(self: *Ui, id: []const u8, view: *c.cui_node_view, opts: NodeEditorOpts) void {
+pub fn node_editor(self: *Ui, id: []const u8, view: *c.cui_node_view, opts: NodeEditorOpts) bool {
     const opts_c = self.cvtOpts(c.cui_node_editor_opts, opts);
+    if (!(c.cui_node_editor_begin_ex(self.h, self.tmpStr(id).ptr, @ptrCast(view), &opts_c))) return false;
     self.pushEnd(zui_end_adapter_node_editor_end);
-_ = c.cui_node_editor_begin_ex(self.h, self.tmpStr(id).ptr, @ptrCast(view), &opts_c);
+    return true;
 }
 
 pub fn node(self: *Ui, node_id: i32, x: *f32, y: *f32, title: []const u8, opts: NodeOpts) void {
     const opts_c = self.cvtOpts(c.cui_node_opts, opts);
     self.pushEnd(zui_end_adapter_node_end);
-_ = c.cui_node_begin_ex(self.h, node_id, @ptrCast(x), @ptrCast(y), self.tmpStr(title).ptr, &opts_c);
+    _ = c.cui_node_begin_ex(self.h, node_id, @ptrCast(x), @ptrCast(y), self.tmpStr(title).ptr, &opts_c);
 }
 
 pub fn node_input(self: *Ui, pin_id: i32, label: []const u8, opts: PinOpts) bool {
@@ -6285,7 +6642,7 @@ pub fn node_output(self: *Ui, pin_id: i32, label: []const u8, opts: PinOpts) boo
 /// the view, so their text is sharpest at 100% zoom and below.
 pub fn node_content(self: *Ui) void {
     self.pushEnd(zui_end_adapter_node_content_end);
-c.cui_node_content_begin(self.h);
+    c.cui_node_content_begin(self.h);
 }
 
 /// A link from an output pin to an input pin. Returns true while it is selected.
@@ -6307,10 +6664,83 @@ pub fn node_deleted(self: *Ui, node_id: *i32) bool {
     return c.cui_node_deleted(self.h, @ptrCast(node_id));
 }
 
+pub fn board(self: *Ui, id: []const u8, view: *c.cui_node_view, opts: BoardOpts) bool {
+    const opts_c = self.cvtOpts(c.cui_board_opts, opts);
+    if (!(c.cui_board_begin_ex(self.h, self.tmpStr(id).ptr, @ptrCast(view), &opts_c))) return false;
+    self.pushEnd(zui_end_adapter_board_end);
+    return true;
+}
+
+pub fn board_item(self: *Ui, item_id: i32, rect: *Rect, opts: BoardItemOpts) bool {
+    var zp2_c: c.cui_rect = rectToC(rect.*);
+    const opts_c = self.cvtOpts(c.cui_board_item_opts, opts);
+    const ok = c.cui_board_item_begin_ex(self.h, item_id, &zp2_c, &opts_c);
+    rect.* = rectFromC(zp2_c);
+    if (!ok) return false;
+    self.pushEnd(zui_end_adapter_board_item_end);
+    return true;
+}
+
+/// Inside a board: the item is selected.
+pub fn board_selected(self: *Ui, item_id: i32) bool {
+    return c.cui_board_selected(self.h, item_id);
+}
+
+pub fn board_link(self: *Ui, link_id: i32, from_item: i32, to_item: i32, opts: BoardLinkOpts) bool {
+    const opts_c = self.cvtOpts(c.cui_board_link_opts, opts);
+    return c.cui_board_link_ex(self.h, link_id, from_item, to_item, &opts_c);
+}
+
+/// What the user deleted, one id per call; call them right after
+/// cui_board_begin. Delete is weighed against the frame it was pressed in (its
+/// items, their locks and its lines) and reported in the next one. Deleting an
+/// item also removes its lines.
+pub fn board_item_deleted(self: *Ui, item_id: *i32) bool {
+    return c.cui_board_item_deleted(self.h, @ptrCast(item_id));
+}
+
+pub fn board_link_removed(self: *Ui, link_id: *i32) bool {
+    return c.cui_board_link_removed(self.h, @ptrCast(link_id));
+}
+
+/// A line whose `label_edit` was changed and kept, one per call, reported in the frame after; call
+/// it right after cui_board_begin, like the events below.
+pub fn board_label_changed(self: *Ui, link_id: *i32) bool {
+    return c.cui_board_label_changed(self.h, @ptrCast(link_id));
+}
+
+/// A line pulled from an item's handle and dropped on another item: add it if you want it.
+/// The board does not report a second line between the same two items.
+pub fn board_link_created(self: *Ui, from_item: *i32, to_item: *i32) bool {
+    return c.cui_board_link_created(self.h, @ptrCast(from_item), @ptrCast(to_item));
+}
+
+/// A line pulled from an item's handle and dropped on the empty canvas at (*x, *y), canvas
+/// points: the place for a new item joined to it.
+pub fn board_link_dropped(self: *Ui, from_item: *i32, x: *f32, y: *f32) bool {
+    return c.cui_board_link_dropped(self.h, @ptrCast(from_item), @ptrCast(x), @ptrCast(y));
+}
+
+/// An item double-clicked or given Enter, with (*x, *y) the canvas point clicked (its centre for
+/// Enter), reported in the frame after; *item_id -1 for a double click on the empty canvas: the
+/// place for a new item.
+pub fn board_activated(self: *Ui, item_id: *i32, x: *f32, y: *f32) bool {
+    return c.cui_board_activated(self.h, @ptrCast(item_id), @ptrCast(x), @ptrCast(y));
+}
+
+/// The context menu of board `id` (after cui_board_end): true while it is open, with what it
+/// is for in *target; fill it with cui_menu_item and friends, then call cui_board_menu_end.
+/// A board whose caller builds no menu opens none.
+pub fn board_menu(self: *Ui, id: []const u8, target: *c.cui_board_target) bool {
+    if (!(c.cui_board_menu_begin(self.h, self.tmpStr(id).ptr, @ptrCast(target)))) return false;
+    self.pushEnd(zui_end_adapter_board_menu_end);
+    return true;
+}
+
 pub fn menu_bar(self: *Ui, id: []const u8, opts: MenuBarOpts) void {
     const opts_c = self.cvtOpts(c.cui_menu_bar_opts, opts);
     self.pushEnd(zui_end_adapter_menu_bar_end);
-c.cui_menu_bar_begin(self.h, self.tmpStr(id).ptr, &opts_c);
+    c.cui_menu_bar_begin(self.h, self.tmpStr(id).ptr, &opts_c);
 }
 
 pub fn menu_bar_menu(self: *Ui, label: []const u8, opts: MenuBarMenuOpts) bool {
@@ -6323,7 +6753,7 @@ pub fn menu_bar_menu(self: *Ui, label: []const u8, opts: MenuBarMenuOpts) bool {
 pub fn toolbar(self: *Ui, id: []const u8, opts: ToolbarOpts) void {
     const opts_c = self.cvtOpts(c.cui_toolbar_opts, opts);
     self.pushEnd(zui_end_adapter_toolbar_end);
-c.cui_toolbar_begin(self.h, self.tmpStr(id).ptr, &opts_c);
+    c.cui_toolbar_begin(self.h, self.tmpStr(id).ptr, &opts_c);
 }
 
 pub fn toolbar_button(self: *Ui, icon_name: []const u8, opts: ToolOpts) bool {
@@ -6342,7 +6772,7 @@ pub fn toolbar_spacer(self: *Ui) void {
 /// A group of items: a raised well in the grouped style, set apart by separators in the others.
 pub fn toolbar_group(self: *Ui) void {
     self.pushEnd(zui_end_adapter_toolbar_group_end);
-c.cui_toolbar_group_begin(self.h);
+    c.cui_toolbar_group_begin(self.h);
 }
 
 pub fn toolbar_radio(self: *Ui, id: []const u8, icons: []const []const u8, index: *i32, opts: ToolbarRadioOpts) bool {
@@ -6374,7 +6804,7 @@ pub fn flyout_mark(self: *Ui) void {
 pub fn status_bar(self: *Ui, id: []const u8, opts: StatusBarOpts) void {
     const opts_c = self.cvtOpts(c.cui_status_bar_opts, opts);
     self.pushEnd(zui_end_adapter_status_bar_end);
-c.cui_status_bar_begin(self.h, self.tmpStr(id).ptr, &opts_c);
+    c.cui_status_bar_begin(self.h, self.tmpStr(id).ptr, &opts_c);
 }
 
 pub fn status_bar_spacer(self: *Ui) void {
@@ -6398,6 +6828,12 @@ pub fn status_bar_progress(self: *Ui, value: f32, opts: StatusProgressOpts) void
     c.cui_status_bar_progress_ex(self.h, value, &opts_c);
 }
 
+pub fn title_bar(self: *Ui, id: []const u8, opts: TitleBarOpts) void {
+    const opts_c = self.cvtOpts(c.cui_title_bar_opts, opts);
+    self.pushEnd(zui_end_adapter_title_bar_end);
+    c.cui_title_bar_begin(self.h, self.tmpStr(id).ptr, &opts_c);
+}
+
 pub fn doc_tabs(self: *Ui, id: []const u8, tabs_arg: []const DocTab, selected: *i32, opts: DocTabsOpts) DocTabsResult {
     const zp2_c = self.structArr(c.cui_doc_tab, tabs_arg);
     const opts_c = self.cvtOpts(c.cui_doc_tabs_opts, opts);
@@ -6407,7 +6843,7 @@ pub fn doc_tabs(self: *Ui, id: []const u8, tabs_arg: []const DocTab, selected: *
 pub fn dockspace(self: *Ui, id: []const u8, opts: DockspaceOpts) void {
     const opts_c = self.cvtOpts(c.cui_dockspace_opts, opts);
     self.pushEnd(zui_end_adapter_dockspace_end);
-c.cui_dockspace_begin_ex(self.h, self.tmpStr(id).ptr, &opts_c);
+    c.cui_dockspace_begin_ex(self.h, self.tmpStr(id).ptr, &opts_c);
 }
 
 pub fn dock_panel(self: *Ui, title: []const u8, open: *bool, opts: DockPanelOpts) bool {
@@ -6912,6 +7348,12 @@ pub fn focused_id(self: *Ui) u32 {
     return c.cui_focused_id(self.h);
 }
 
+/// Request keyboard focus for any focusable control by id (takes effect when
+/// that control is next built; pass 0 to clear focus).
+pub fn focus_id(self: *Ui, id: u32) void {
+    c.cui_focus_id(self.h, id);
+}
+
 pub fn window_focused(self: *Ui) bool {
     return c.cui_window_focused(self.h);
 }
@@ -6972,7 +7414,7 @@ pub fn animate_spring(self: *Ui, id: u32, target: f32, duration: f32, bounce: f3
 
     fn assertBalanced(self: *Ui) void {
         if (self.depth != 0)
-            @panic("zui: container scope(s) still open at end of frame — every ui.column/row/card/scroll/split/pushId/pushDisabled needs a matching `defer ui.end()`");
+            @panic("zui: container scope(s) still open at end of frame — every ui.column/row/card/scroll/split/pushId/pushDisabled/pushFocusScope needs a matching `defer ui.end()`");
     }
 
     inline fn pushEnd(self: *Ui, f: EndFn) void {
@@ -7131,8 +7573,10 @@ fn cvtBackStruct(comptime Z: type, cv: anytype) Z {
         const f = info.field_names[i];
         const To = info.field_types[i];
         const src = @field(cv, f);
-        if (To == []const u8 or To == ?[]const u8) {
+        if (To == []const u8) {
             @field(out, f) = spanOrEmpty(src);
+        } else if (To == ?[]const u8) {
+            @field(out, f) = if (src == null) null else std.mem.span(src);
         } else if (@typeInfo(To) == .@"enum") {
             @field(out, f) = @enumFromInt(enumToInt(src));
         } else if (To == Color) {
@@ -7189,10 +7633,57 @@ pub const AppDesc = struct {
     follow_system_theme: bool = false,
     /// Linux only: the app's ID (WM_CLASS / Wayland app_id)
     app_id: ?[]const u8 = null,
+    /// Saved window placement from `App.placement()`; replaces `width`/`height`
+    placement: ?WindowPlacement = null,
+    /// App draws its own title bar with `ui.title_bar(...)` (removes system title bar on Win32)
+    custom_title_bar: bool = false,
 };
 
 /// C `cui_window_state`.
 pub const WindowState = enum(c_int) { normal = 0, maximized, minimized };
+
+/// C `cui_window_backdrop`.
+pub const WindowBackdrop = enum(c_int) {
+    none = 0,
+    translucent = 1,
+    blur = 2,
+    blur_always = 3,
+    window = 4,
+    sidebar = 5,
+    popover = 6,
+};
+
+/// C `cui_window_placement`.
+pub const WindowPlacement = struct {
+    x: i32 = 0,
+    y: i32 = 0,
+    width: i32 = 0,
+    height: i32 = 0,
+    state: WindowState = .normal,
+    has_position: bool = false,
+
+    fn toC(self: WindowPlacement) c.cui_window_placement {
+        var out: c.cui_window_placement = std.mem.zeroes(c.cui_window_placement);
+        out.x = self.x;
+        out.y = self.y;
+        out.width = self.width;
+        out.height = self.height;
+        out.state = enumOrInt(@TypeOf(out.state), self.state);
+        out.has_position = self.has_position;
+        return out;
+    }
+
+    fn fromC(v: c.cui_window_placement) WindowPlacement {
+        return .{
+            .x = v.x,
+            .y = v.y,
+            .width = v.width,
+            .height = v.height,
+            .state = @enumFromInt(enumToInt(v.state)),
+            .has_position = v.has_position,
+        };
+    }
+};
 
 /// C `cui_file_dialog_kind`.
 pub const FileDialogKind = enum(c_int) { open = 0, save, folder };
@@ -7206,6 +7697,31 @@ pub const FileDialogOpts = struct {
     default_name: ?[]const u8 = null,
 };
 
+fn fillAppDesc(alloc: std.mem.Allocator, desc: AppDesc, placement_buf: *c.cui_window_placement) !c.cui_app_desc {
+    var cd: c.cui_app_desc = std.mem.zeroes(c.cui_app_desc);
+    cd.title = @ptrCast((try alloc.dupeSentinel(u8, desc.title, 0)).ptr);
+    cd.width = desc.width;
+    cd.height = desc.height;
+    cd.min_width = desc.min_width;
+    cd.min_height = desc.min_height;
+    cd.fixed_size = desc.fixed_size;
+    cd.continuous = desc.continuous;
+    cd.no_vsync = desc.no_vsync;
+    cd.hidden = desc.hidden;
+    cd.renderer = enumOrInt(@TypeOf(cd.renderer), desc.renderer);
+    cd.theme = enumOrInt(@TypeOf(cd.theme), desc.theme);
+    cd.accent = enumOrInt(@TypeOf(cd.accent), desc.accent);
+    cd.follow_system_theme = desc.follow_system_theme;
+    if (desc.app_id) |aid|
+        cd.app_id = @ptrCast((try alloc.dupeSentinel(u8, aid, 0)).ptr);
+    if (desc.placement) |pl| {
+        placement_buf.* = pl.toC();
+        cd.placement = placement_buf;
+    }
+    cd.custom_title_bar = desc.custom_title_bar;
+    return cd;
+}
+
 pub const App = struct {
     handle: *c.cui_app,
     ui_state: Ui,
@@ -7214,26 +7730,27 @@ pub const App = struct {
     pub fn create(desc: AppDesc) !*App {
         var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
         defer arena.deinit();
-        const alloc = arena.allocator();
+        var pl: c.cui_window_placement = undefined;
+        const cd = try fillAppDesc(arena.allocator(), desc, &pl);
+        return initFromHandle(c.cui_app_create(&cd));
+    }
 
-        var cd: c.cui_app_desc = std.mem.zeroes(c.cui_app_desc);
-        cd.title = @ptrCast((try alloc.dupeSentinel(u8, desc.title, 0)).ptr);
-        cd.width = desc.width;
-        cd.height = desc.height;
-        cd.min_width = desc.min_width;
-        cd.min_height = desc.min_height;
-        cd.fixed_size = desc.fixed_size;
-        cd.continuous = desc.continuous;
-        cd.no_vsync = desc.no_vsync;
-        cd.hidden = desc.hidden;
-        cd.renderer = enumOrInt(@TypeOf(cd.renderer), desc.renderer);
-        cd.theme = enumOrInt(@TypeOf(cd.theme), desc.theme);
-        cd.accent = enumOrInt(@TypeOf(cd.accent), desc.accent);
-        cd.follow_system_theme = desc.follow_system_theme;
-        if (desc.app_id) |aid|
-            cd.app_id = @ptrCast((try alloc.dupeSentinel(u8, aid, 0)).ptr);
+    /// Creates a window with a native backdrop role requested before it is shown
+    /// (C `cui_app_create_with_backdrop`). `backdrop_opacity` applies to `.translucent`
+    /// (0 = transparent, 255 = opaque).
+    pub fn createWithBackdrop(desc: AppDesc, backdrop_role: WindowBackdrop, backdrop_opacity: u8) !*App {
+        var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+        defer arena.deinit();
+        var pl: c.cui_window_placement = undefined;
+        const cd = try fillAppDesc(arena.allocator(), desc, &pl);
+        return initFromHandle(c.cui_app_create_with_backdrop(
+            &cd,
+            enumOrInt(c.cui_window_backdrop, backdrop_role),
+            backdrop_opacity,
+        ));
+    }
 
-        const handle = c.cui_app_create(&cd);
+    fn initFromHandle(handle: ?*c.cui_app) !*App {
         if (handle == null) return error.CuiAppCreateFailed;
         errdefer c.cui_app_destroy(@ptrCast(handle));
 
@@ -7277,6 +7794,35 @@ pub const App = struct {
         c.cui_app_set_title(self.handle, self.ui_state.tmpStr(title).ptr);
     }
 
+    /// Switches between native caption (`false`) and `ui.title_bar` (`true`) on Win32.
+    pub fn setCustomTitleBar(self: *App, custom: bool) bool {
+        return c.cui_app_set_custom_title_bar(self.handle, custom);
+    }
+
+    /// True when the app draws its own title bar.
+    pub fn customTitleBar(self: *App) bool {
+        return c.cui_app_custom_title_bar(self.handle);
+    }
+
+    /// Requests a native backdrop material role on the window thread.
+    pub fn setBackdrop(self: *App, backdrop_role: WindowBackdrop) bool {
+        return c.cui_app_set_backdrop(self.handle, enumOrInt(c.cui_window_backdrop, backdrop_role));
+    }
+
+    /// The active backdrop role after any platform fallback.
+    pub fn backdrop(self: *App) WindowBackdrop {
+        return @enumFromInt(enumToInt(c.cui_app_backdrop(self.handle)));
+    }
+
+    /// Opacity of the `.translucent` background (0 = transparent, 255 = opaque).
+    pub fn setBackdropOpacity(self: *App, opacity: u8) void {
+        c.cui_app_set_backdrop_opacity(self.handle, opacity);
+    }
+
+    pub fn backdropOpacity(self: *App) u8 {
+        return c.cui_app_backdrop_opacity(self.handle);
+    }
+
     pub fn setSize(self: *App, width: i32, height: i32) void {
         c.cui_app_set_size(self.handle, width, height);
     }
@@ -7304,6 +7850,29 @@ pub const App = struct {
         return @enumFromInt(enumToInt(c.cui_app_window_state(self.handle)));
     }
 
+    /// Moves the window so its content's top-left corner is at `(x, y)` in desktop
+    /// placement coordinates (ignored on Wayland).
+    pub fn setPosition(self: *App, x: i32, y: i32) void {
+        c.cui_app_set_position(self.handle, x, y);
+    }
+
+    /// Reads the window's normal size, position and maximized state for persistence.
+    pub fn placement(self: *App) ?WindowPlacement {
+        var out: c.cui_window_placement = std.mem.zeroes(c.cui_window_placement);
+        if (!c.cui_app_placement(self.handle, &out)) return null;
+        return WindowPlacement.fromC(out);
+    }
+
+    /// Starts or stops following the OS light/dark setting.
+    pub fn followSystemTheme(self: *App, follow: bool) void {
+        c.cui_app_follow_system_theme(self.handle, follow);
+    }
+
+    /// Platform native window handle (HWND, NSWindow*, X11 Window, SDL_Window*, GLFWwindow*).
+    pub fn nativeWindow(self: *App) ?*anyopaque {
+        return c.cui_app_native_window(self.handle);
+    }
+
     /// Native open/save dialog; blocking. On success writes the chosen path
     /// (UTF-8) into `out` and returns true.
     pub fn fileDialog(self: *App, opts: FileDialogOpts, out: []u8) bool {
@@ -7316,13 +7885,20 @@ pub const App = struct {
         return c.cui_app_file_dialog(self.handle, &cd, out.ptr, out.len);
     }
 
+    /// Opens a URL or file with the system's default handler (C `cui_app_open_url`).
+    pub fn openUrl(url: []const u8) bool {
+        const z = std.heap.page_allocator.dupeSentinel(u8, url, 0) catch @panic("zui: out of memory");
+        defer std.heap.page_allocator.free(z);
+        return c.cui_app_open_url(z.ptr);
+    }
+
     /// Renders the current UI into an RGBA buffer (any backend), for
     /// screenshots and tests.
     pub fn screenshot(self: *App, rgba: []u8, width: i32, height: i32) bool {
         return c.cui_app_screenshot(self.handle, rgba.ptr, width, height);
     }
 
-    /// Active backend name: "cocoa", "win32", "x11", "sdl2" or "glfw".
+    /// Active backend name: "cocoa", "win32", "x11", "wayland", "sdl2", "glfw", "android" or "ios".
     pub fn backend(self: *App) []const u8 {
         return std.mem.span(c.cui_app_backend(self.handle));
     }
@@ -7338,6 +7914,28 @@ pub const App = struct {
     /// the screen needs drawing, destroys the window, returns the exit code.
     /// `frameFn` is `fn (*Ui, @TypeOf(user)) void`.
     pub fn run(desc: AppDesc, frameFn: anytype, user: anytype) i32 {
+        return runImpl(desc, null, 0, frameFn, user);
+    }
+
+    /// C `cui_app_run_with_backdrop`: like `run`, requesting a native backdrop role
+    /// before the window is shown.
+    pub fn runWithBackdrop(
+        desc: AppDesc,
+        backdrop_role: WindowBackdrop,
+        backdrop_opacity: u8,
+        frameFn: anytype,
+        user: anytype,
+    ) i32 {
+        return runImpl(desc, backdrop_role, backdrop_opacity, frameFn, user);
+    }
+
+    fn runImpl(
+        desc: AppDesc,
+        backdrop_role: ?WindowBackdrop,
+        backdrop_opacity: u8,
+        frameFn: anytype,
+        user: anytype,
+    ) i32 {
         const User = @TypeOf(user);
         const State = struct { ui: Ui, user: User };
         const Tramp = struct {
@@ -7352,24 +7950,8 @@ pub const App = struct {
 
         var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
         defer arena.deinit();
-        const alloc = arena.allocator();
-
-        var cd: c.cui_app_desc = std.mem.zeroes(c.cui_app_desc);
-        cd.title = @ptrCast((alloc.dupeSentinel(u8, desc.title, 0) catch @panic("zui: out of memory")).ptr);
-        cd.width = desc.width;
-        cd.height = desc.height;
-        cd.min_width = desc.min_width;
-        cd.min_height = desc.min_height;
-        cd.fixed_size = desc.fixed_size;
-        cd.continuous = desc.continuous;
-        cd.no_vsync = desc.no_vsync;
-        cd.hidden = desc.hidden;
-        cd.renderer = enumOrInt(@TypeOf(cd.renderer), desc.renderer);
-        cd.theme = enumOrInt(@TypeOf(cd.theme), desc.theme);
-        cd.accent = enumOrInt(@TypeOf(cd.accent), desc.accent);
-        cd.follow_system_theme = desc.follow_system_theme;
-        if (desc.app_id) |aid|
-            cd.app_id = @ptrCast((alloc.dupeSentinel(u8, aid, 0) catch @panic("zui: out of memory")).ptr);
+        var pl: c.cui_window_placement = undefined;
+        const cd = fillAppDesc(arena.allocator(), desc, &pl) catch @panic("zui: out of memory");
 
         const st = std.heap.page_allocator.create(State) catch @panic("zui: out of memory");
         defer {
@@ -7377,6 +7959,15 @@ pub const App = struct {
             std.heap.page_allocator.destroy(st);
         }
         st.* = .{ .ui = Ui.init(.none), .user = user };
+        if (backdrop_role) |role| {
+            return c.cui_app_run_with_backdrop(
+                &cd,
+                enumOrInt(c.cui_window_backdrop, role),
+                backdrop_opacity,
+                Tramp.call,
+                st,
+            );
+        }
         return c.cui_app_run(&cd, Tramp.call, st);
     }
 };

@@ -356,6 +356,13 @@ SKIP_FUNCS = {
     "cui_input_ex", "cui_textarea_ex", "cui_search_ex", "cui_last_id",
     "cui_last_rect", "cui_get_rect", "cui_last_hovered", "cui_make_id",
     "cui_scroll_to", "cui_state", "cui_state_on_free", "cui_table_cell_textf",
+    "cui_push_focus_scope", "cui_pop_focus_scope",
+}
+
+CONDITIONAL_BEGINS = {
+    "cui_path_bar_menu_begin",
+    "cui_node_editor_begin_ex",
+    "cui_board_begin_ex",
 }
 
 COUNT_NAMES = {
@@ -363,6 +370,7 @@ COUNT_NAMES = {
     "node_count", "field_count", "column_count", "series_count", "stage_count",
     "span_count", "left_count", "right_count", "link_count", "job_count",
     "env_count", "edge_count", "commit_count", "axis_count", "action_count",
+    "drop_count", "move_count",
     "channels", "rows", "cols", "size", "nitems", "nfields", "stroke_ends",
 }
 
@@ -446,11 +454,22 @@ def enum_default(zname):
     return d if d.startswith(".") else "." + d
 
 
+def common_prefix(strings):
+    if not strings:
+        return ""
+    s1 = min(strings)
+    s2 = max(strings)
+    for idx, ch in enumerate(s1):
+        if ch != s2[idx]:
+            return s1[:idx]
+    return s1
+
+
 def gen_enum(cname, e):
     vals = e["values"]
     prefix = "CUI_"
     if len(vals) > 1:
-        common = os.path.commonprefix([v[0] for v in vals])
+        common = common_prefix([v[0] for v in vals])
         if len(common) > 4 and "_" in common[:-1]:
             prefix = common[: common.rindex("_") + 1]
     tags = {}
@@ -751,7 +770,7 @@ def scope_info(cname, macros, funcs_by_name):
         b = re.sub(r"_begin(_ex)?$", "", cname)
         endf = funcs_by_name.get(b + "_end")
         if endf is not None and endf == 1:
-            return {"if": False, "end": b + "_end"}
+            return {"if": cname in CONDITIONAL_BEGINS, "end": b + "_end"}
     return None
 
 
@@ -917,7 +936,7 @@ def gen_function(f, macros, reserved):
         elif kind == "intout":
             sig.append(f"{pname}: *i32")
             args.append(f"@ptrCast({pname})")
-        elif kind.endswith("out") and kind not in ("floatout", "doubleout", "intout", "boolout", "vec2out", "colorout", "strptrout", "dataptr"):
+        elif kind.endswith("out") and kind not in ("floatout", "doubleout", "intout", "boolout", "vec2out", "colorout", "rectout", "strptrout", "dataptr"):
             zt3 = SCALARS.get(kind[:-3], "i32")
             sig.append(f"{pname}: *{zt3}")
             args.append(f"@ptrCast({pname})")
@@ -1051,28 +1070,40 @@ def gen_function(f, macros, reserved):
     if sc is not None:
         adapter = "zui_end_adapter_" + sc["end"][4:]
         if sc["if"]:
-            body.append(f"    if (!({call})) return false;")
+            if post:
+                body.append(f"    const ok = {call};")
+                for line in post:
+                    body.append("    " + line)
+                body.append("    if (!ok) return false;")
+            else:
+                body.append(f"    if (!({call})) return false;")
             body.append(f"    self.pushEnd({adapter});")
             body.append("    return true;")
         else:
             body.append(f"    self.pushEnd({adapter});")
-            body.append((f"{call};") if rbase == "void" else f"_ = {call};")
+            body.append(f"    {call};" if rbase == "void" else f"    _ = {call};")
+            for line in post:
+                body.append("    " + line)
     elif zret == "void":
         body.append(f"    {call};")
-    elif ret_wrap is None:
+        for line in post:
+            body.append("    " + line)
+    else:
         if post:
             body.append(f"    const result = {call};")
             for line in post:
                 body.append("    " + line)
-            body.append("    return result;")
+            res_expr = "result"
         else:
-            body.append(f"    return {call};")
-    elif isinstance(ret_wrap, str) and ret_wrap.startswith("STRUCT:"):
-        body.append(f"    return cvtBackStruct({struct_kind(ret_wrap[7:])}, {call});")
-    elif ret_wrap == "ENUMFROMINT":
-        body.append(f"    return @enumFromInt(enumToInt({call}));")
-    else:
-        body.append(f"    return {ret_wrap}({call});")
+            res_expr = call
+        if ret_wrap is None:
+            body.append(f"    return {res_expr};")
+        elif isinstance(ret_wrap, str) and ret_wrap.startswith("STRUCT:"):
+            body.append(f"    return cvtBackStruct({struct_kind(ret_wrap[7:])}, {res_expr});")
+        elif ret_wrap == "ENUMFROMINT":
+            body.append(f"    return @enumFromInt(enumToInt({res_expr}));")
+        else:
+            body.append(f"    return {ret_wrap}({res_expr});")
     body.append("}")
     return "\n".join(body) + "\n"
 
@@ -1172,10 +1203,15 @@ def gen_free_function(f):
         elif kind == "intout":
             sig.append(f"{pname}: *i32")
             args.append(f"@ptrCast({pname})")
-        elif kind.endswith("out") and kind not in ("floatout", "doubleout", "intout", "boolout", "vec2out", "colorout", "strptrout", "dataptr"):
+        elif kind.endswith("out") and kind not in ("floatout", "doubleout", "intout", "boolout", "vec2out", "colorout", "rectout", "strptrout", "dataptr"):
             zt3 = SCALARS.get(kind[:-3], "i32")
             sig.append(f"{pname}: *{zt3}")
             args.append(f"@ptrCast({pname})")
+        elif kind == "rectout":
+            sig.append(f"{pname}: *Rect")
+            pre.append(f"var {loc}_c: c.cui_rect = rectToC({pname}.*);")
+            args.append(f"&{loc}_c")
+            post.append(f"{pname}.* = rectFromC({loc}_c);")
         elif kind == "colorout":
             if linked:
                 sig.append(f"{pname}: []Color")
@@ -1269,20 +1305,24 @@ def gen_free_function(f):
     call = "c.%s(%s)" % (cname, ", ".join(args))
     if zret == "void":
         body.append(f"    {call};")
-    elif ret_wrap is None:
+        for line in post:
+            body.append("    " + line)
+    else:
         if post:
             body.append(f"    const result = {call};")
             for line in post:
                 body.append("    " + line)
-            body.append("    return result;")
+            res_expr = "result"
         else:
-            body.append(f"    return {call};")
-    elif isinstance(ret_wrap, str) and ret_wrap.startswith("STRUCT:"):
-        body.append(f"    return cvtBackStruct({struct_kind(ret_wrap[7:])}, {call});")
-    elif ret_wrap == "ENUMFROMINT":
-        body.append(f"    return @enumFromInt(enumToInt({call}));")
-    else:
-        body.append(f"    return {ret_wrap}({call});")
+            res_expr = call
+        if ret_wrap is None:
+            body.append(f"    return {res_expr};")
+        elif isinstance(ret_wrap, str) and ret_wrap.startswith("STRUCT:"):
+            body.append(f"    return cvtBackStruct({struct_kind(ret_wrap[7:])}, {res_expr});")
+        elif ret_wrap == "ENUMFROMINT":
+            body.append(f"    return @enumFromInt(enumToInt({res_expr}));")
+        else:
+            body.append(f"    return {ret_wrap}({res_expr});")
     body.append("}")
     return "\n".join(body) + "\n"
 
