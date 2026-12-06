@@ -1417,8 +1417,9 @@ pub const CoverageFile = struct {
 pub const CoverageOpts = struct {
     width: Size = .fit,
     height: f32 = 0,
-    low: f32 = 0,
-    high: f32 = 0,
+    low: f32 = 0,  // percent; default 50 and 80
+    high: f32 = 0,  // percent; default 50 and 80
+    plain: bool = false,  // no surface, border or rounded corners: the tree sits on what you draw behind it
 };
 
 pub const CoverageResult = struct {
@@ -1884,6 +1885,7 @@ pub const FlameOpts = struct {
     height: f32 = 0,  // default: fits the rows (up to 360)
     row_height: f32 = 0,  // default 20
     min_range: f64 = 0,  // deepest zoom in seconds, default 1e-8
+    colors: []const Color = &.{},  // span colors, theme tokens or RGBA, read during the call; `NULL`: the six series colors
 };
 
 pub const FlameResult = struct {
@@ -1953,6 +1955,7 @@ pub const GanttOpts = struct {
     height: Size = .fit,
     today: i32 = 0,  // day to mark as today, counted from `origin`, with an accent line and a "Today" chip; 0 marks none
     read_only: bool = false,
+    plain: bool = false,  // no surface, border or rounded corners: the chart sits on what you draw behind it
 };
 
 /// C `cui_gauge_band` — Radial gauge: one value as a large number on an arc, for dashboards (load, speed,
@@ -2048,6 +2051,7 @@ pub const GraphOpts = struct {
     height: f32 = 0,
     top_down: bool = false,  // layers stack from top to bottom instead of running side by side
     // `selected` (int *): pointer field, reach it via zui.raw
+    plain: bool = false,  // no background or border: the graph sits on what you draw behind it
 };
 
 pub const GraphResult = struct {
@@ -2282,6 +2286,7 @@ pub const JsonOpts = struct {
     expand_depth: i32 = 0,  // levels of the tree that start open, default 2
     max_height: f32 = 0,  // points; taller content scrolls. 0 shows everything
     max_nodes: i32 = 0,  // the most values a document may hold before it shows as too large, default 4096
+    plain: bool = false,  // no background, border or rounded corners: the tree sits on what you draw behind it
 };
 
 pub const KanbanColumnOpts = struct {
@@ -2681,6 +2686,7 @@ pub const NodeEditorOpts = struct {
     max_zoom: f32 = 0,  // default 0.25 .. 2
     no_grid: bool = false,
     minimap: bool = false,  // an overview of the graph in the bottom right corner; click it to move there
+    plain: bool = false,  // no background or border: the canvas sits on what you draw behind it
 };
 
 /// C `cui_node_opts` — A node at canvas position (*x, *y), updated while it is dragged. Returns
@@ -3450,6 +3456,7 @@ pub const TableOpts = struct {
     striped: bool = false,
     compact: bool = false,  // rows at least 36 points tall instead of 44
     selectable: bool = false,  // rows take keyboard focus and show the hand cursor (pass the chosen row's state to `cui_table_row`)
+    plain: bool = false,  // no surface, border or rounded corners: the table sits on what you draw behind it
 };
 
 pub const TableSort = struct {
@@ -3843,6 +3850,7 @@ pub const TraceOpts = struct {
     row_height: f32 = 0,  // default 20
     markers: []const TraceMarker = &.{},  // moments drawn as lines across every lane, named in a strip under the ruler
     links: []const TraceLink = &.{},  // dependencies drawn as curves between spans
+    colors: []const Color = &.{},  // span colors, as in cui_flame_opts; `NULL`: the six series colors
 };
 
 pub const TraceResult = struct {
@@ -4044,6 +4052,7 @@ pub const WeekOpts = struct {
     hour_height: f32 = 0,  // points per hour, default 52
     height: Size = .fit,
     read_only: bool = false,
+    plain: bool = false,  // no surface, border or rounded corners: the grid sits on what you draw behind it
 };
 
 /// C `cui_wheel_opts` — Wheel picker: a drum of options that you drag, scroll or arrow through.
@@ -5428,6 +5437,32 @@ pub fn scroll_reveal(self: *Ui, scroll_id: []const u8, row_arg: u32) void {
     c.cui_scroll_reveal(self.h, self.tmpStr(scroll_id).ptr, row_arg);
 }
 
+/// Trigger click actions on left mouse press instead of release (default: false).
+/// Persists across frames. Drag-capable controls (sliders, swipe rows, scrub
+/// numbers, canvases) still wait for release so dragging and clicking stay
+/// distinct.
+pub fn set_click_on_press(self: *Ui, enabled: bool) void {
+    c.cui_set_click_on_press(self.h, enabled);
+}
+
+/// Whether click actions currently trigger on left mouse press (top of the
+/// click-on-press scope stack, or the global setting if no scope is active).
+pub fn is_click_on_press(self: *Ui) bool {
+    return c.cui_is_click_on_press(self.h);
+}
+
+/// Override click-on-press for the following widgets until the matching
+/// cui_pop_click_on_press (or use cui_click_on_press_scope). Overrides work in
+/// both directions (true inside false, or false inside true).
+pub fn push_click_on_press(self: *Ui, enabled: bool) void {
+    c.cui_push_click_on_press(self.h, enabled);
+}
+
+/// End the most recent cui_push_click_on_press override.
+pub fn pop_click_on_press(self: *Ui) void {
+    c.cui_pop_click_on_press(self.h);
+}
+
 pub fn label_text(self: *Ui, s: []const u8) void {
     c.cui_label(self.h, self.tmpStr(s).ptr);
 }
@@ -5529,6 +5564,10 @@ pub fn tour(self: *Ui, id: []const u8, steps: []const TourStep, step: *i32, opts
     return c.cui_tour_ex(self.h, self.tmpStr(id).ptr, zp2_c, @intCast(steps.len), @ptrCast(step), &opts_c);
 }
 
+/// Open, close, toggle or read a popover by the id it began with, from its id scope. Close,
+/// toggle and read also work from inside its block and from the popovers in it; open there
+/// opens a popover of that id declared in the block. Once that one exists, all four use it,
+/// also while it is closed.
 pub fn popover_open(self: *Ui, id: []const u8) void {
     c.cui_popover_open(self.h, self.tmpStr(id).ptr);
 }
@@ -5573,7 +5612,8 @@ pub fn menu_label(self: *Ui, s: []const u8) void {
 }
 
 /// Tooltip for the previous component. The first hover waits for the delay,
-/// measured in elapsed time even when the app sleeps between frames.
+/// measured in elapsed time even when the app sleeps between frames. The text is
+/// copied, up to 255 bytes, and ends before a UTF-8 character that does not fit whole.
 pub fn tooltip(self: *Ui, s: []const u8) void {
     c.cui_tooltip(self.h, self.tmpStr(s).ptr);
 }

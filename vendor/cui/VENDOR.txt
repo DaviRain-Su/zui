@@ -1,6 +1,6 @@
 ref: master
-commit: 0b8113f89134d5fc6771d4e97c1be76959261a81
-synced: 2026-12-04
+commit: 094e16c24242dcfa8880da2f735ca89785846b82
+synced: 2026-12-06
 upstream: https://github.com/yappologistic/CUI
 paths: include src third_party LICENSE
 sync with: tools/sync_cui.sh [ref]
