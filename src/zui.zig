@@ -3450,6 +3450,19 @@ pub const TableColumn = struct {
     descending_first: bool = false,  // the first click sorts high to low, as counts, sizes and dates are read
 };
 
+/// C `cui_table_group_row_opts` — Inside a cui_table block: a group header row whose cells follow, as after
+/// cui_table_row. It draws a chevron at the start of its first cell, before the
+/// cells you add (the group's name, its totals). A click, Enter or Space toggles
+/// *open; Right opens and Left closes (the other way round right to left). It
+/// always takes keyboard focus, whatever `selectable` says, and is never drawn
+/// selected. It takes no row number, so cui_table_reveal_row counts only
+/// cui_table_row calls, and the stripes start again after it. Add the group's
+/// rows only while *open is true, sorted as you like. Returns true on the frame
+/// *open changes.
+pub const TableGroupRowOpts = struct {
+    disabled: bool = false,  // cannot be toggled or focused; the chevron is dimmed
+};
+
 pub const TableOpts = struct {
     sort: ?*c.cui_table_sort = null,  // optional, updated when a sortable header is clicked
     height: Size = .fit,  // scrolls when set
@@ -5453,7 +5466,8 @@ pub fn is_click_on_press(self: *Ui) bool {
 
 /// Override click-on-press for the following widgets until the matching
 /// cui_pop_click_on_press (or use cui_click_on_press_scope). Overrides work in
-/// both directions (true inside false, or false inside true).
+/// both directions (true inside false, or false inside true). Up to 32 overrides
+/// fit; further pushes keep the current mode and still require matching pops.
 pub fn push_click_on_press(self: *Ui, enabled: bool) void {
     c.cui_push_click_on_press(self.h, enabled);
 }
@@ -5620,6 +5634,8 @@ pub fn tooltip(self: *Ui, s: []const u8) void {
 
 /// Modal dialog. Shown while *open is true; closing sets it to false.
 /// Escape leaves a focused text field before it can dismiss the dialog.
+/// Closing gives the focus back to the control that had it on opening, unless
+/// the focus left the dialog or another modal is open over that control.
 pub fn dialog(self: *Ui, title: []const u8, open: *bool, opts: DialogOpts) bool {
     const opts_c = self.cvtOpts(c.cui_dialog_opts, opts);
     if (!(c.cui_dialog_begin(self.h, self.tmpStr(title).ptr, open, &opts_c))) return false;
@@ -5765,6 +5781,11 @@ pub fn table_row(self: *Ui, selected: bool) bool {
 /// Only a table with `height` scrolls; others, and a row not laid out yet, are left alone.
 pub fn table_reveal_row(self: *Ui, row_arg: i32) void {
     c.cui_table_reveal_row(self.h, row_arg);
+}
+
+pub fn table_group_row(self: *Ui, open: *bool, opts: TableGroupRowOpts) bool {
+    const opts_c = self.cvtOpts(c.cui_table_group_row_opts, opts);
+    return c.cui_table_group_row_ex(self.h, open, &opts_c);
 }
 
 /// Next cell; put any components inside, or use cui_table_cell_text.
