@@ -266,12 +266,13 @@ static int cui__sdl_mods(Uint16 m) {
     return r;
 }
 
+/** Dispatch SDL2 input, window events and quit requests to the app. */
 static void cui__sdl_event(cui_app *app, SDL_Event *e) {
     cui_ctx *ui = app->ui;
     switch (e->type) {
-    case SDL_QUIT: app->running = false; break;
+    case SDL_QUIT: cui__app_request_close(app); break;
     case SDL_WINDOWEVENT:
-        if (e->window.event == SDL_WINDOWEVENT_CLOSE) app->running = false;
+        if (e->window.event == SDL_WINDOWEVENT_CLOSE) cui__app_request_close(app);
         else if (e->window.event == SDL_WINDOWEVENT_LEAVE) cui_input_mouse_leave(ui);
         else if (e->window.event == SDL_WINDOWEVENT_FOCUS_GAINED) cui_input_focus(ui, true);
         else if (e->window.event == SDL_WINDOWEVENT_FOCUS_LOST) cui_input_focus(ui, false);

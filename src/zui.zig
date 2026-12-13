@@ -1886,6 +1886,8 @@ pub const FlameOpts = struct {
     row_height: f32 = 0,  // default 20
     min_range: f64 = 0,  // deepest zoom in seconds, default 1e-8
     colors: []const Color = &.{},  // span colors, theme tokens or RGBA, read during the call; `NULL`: the six series colors
+    clock_epoch: f64 = 0,  // nonzero: span time 0 is this Unix time and the ruler reads the local clock, as the trace viewer's
+    utc: bool = false,  // with `clock_epoch`: the ruler reads UTC instead of local time
 };
 
 pub const FlameResult = struct {
@@ -3458,7 +3460,9 @@ pub const TableColumn = struct {
 /// selected. It takes no row number, so cui_table_reveal_row counts only
 /// cui_table_row calls, and the stripes start again after it. Add the group's
 /// rows only while *open is true, sorted as you like. Returns true on the frame
-/// *open changes.
+/// *open changes. The keys it acts on are taken: cui_key_pressed reports Left,
+/// Right, Enter and Space as not pressed after it, also when *open was already
+/// as asked. Ctrl, Alt and Super chords neither fold it nor are taken.
 pub const TableGroupRowOpts = struct {
     disabled: bool = false,  // cannot be toggled or focused; the chevron is dimmed
 };
@@ -3864,6 +3868,8 @@ pub const TraceOpts = struct {
     markers: []const TraceMarker = &.{},  // moments drawn as lines across every lane, named in a strip under the ruler
     links: []const TraceLink = &.{},  // dependencies drawn as curves between spans
     colors: []const Color = &.{},  // span colors, as in cui_flame_opts; `NULL`: the six series colors
+    clock_epoch: f64 = 0,  // nonzero: span time 0 is this Unix time (seconds) and the ruler reads the local clock - "14:00", "Sat, Nov 15" - on whole clock steps, where it counts durations otherwise
+    utc: bool = false,  // with `clock_epoch`: the ruler reads UTC instead of local time
 };
 
 pub const TraceResult = struct {
@@ -5843,6 +5849,12 @@ pub fn image_update(self: *Ui, tex: usize, x: i32, y: i32, w: i32, h: i32, rgba_
 
 pub fn image_load(self: *Ui, path: []const u8, w: *i32, h: *i32) usize {
     return c.cui_image_load(self.h, self.tmpStr(path).ptr, @ptrCast(w), @ptrCast(h));
+}
+
+/// The same from the bytes of an image file in memory, such as one that came over the network.
+/// Reads the formats cui_image_load does and keeps nothing of data after it returns.
+pub fn image_load_memory(self: *Ui, data: []const u8, w: *i32, h: *i32) usize {
+    return c.cui_image_load_memory(self.h, data.ptr, @intCast(data.len), @ptrCast(w), @ptrCast(h));
 }
 
 pub fn image_destroy(self: *Ui, tex: usize) void {

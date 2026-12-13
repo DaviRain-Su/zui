@@ -396,12 +396,13 @@ static void cui__sdl3_drop_flush(cui_app *app) {
     cui__sdl3_drop_clear(s);
 }
 
+/** Dispatch SDL3 input, window events and quit requests to the app. */
 static void cui__sdl3_event(cui_app *app, SDL_Event *e) {
     cui_ctx *ui = app->ui;
     cui__sdl3 *s = cui__s3(app);
     float k = cui__sdl3_input_units(app);
     if (e->type >= SDL_EVENT_WINDOW_FIRST && e->type <= SDL_EVENT_WINDOW_LAST) {
-        if (e->type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) app->running = false;
+        if (e->type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) cui__app_request_close(app);
         else if (e->type == SDL_EVENT_WINDOW_MOUSE_LEAVE) cui_input_mouse_leave(ui);
         else if (e->type == SDL_EVENT_WINDOW_FOCUS_GAINED) cui_input_focus(ui, true);
         else if (e->type == SDL_EVENT_WINDOW_FOCUS_LOST) cui_input_focus(ui, false);
@@ -410,7 +411,7 @@ static void cui__sdl3_event(cui_app *app, SDL_Event *e) {
         return;
     }
     switch (e->type) {
-    case SDL_EVENT_QUIT: app->running = false; break;
+    case SDL_EVENT_QUIT: cui__app_request_close(app); break;
     case SDL_EVENT_SYSTEM_THEME_CHANGED:
         if (app->desc.follow_system_theme) {
             int dark = cui__plat_system_dark();
