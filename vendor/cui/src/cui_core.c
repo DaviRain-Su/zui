@@ -260,6 +260,7 @@ cui_ctx *cui_create(const cui_ctx_desc *desc) {
     ui->toast_next_handle = 1;
     cui__theme_init(ui, d.theme, d.accent);
     cui__fonts_init(ui, !d.no_default_fonts);
+    if (d.load_system_cjk) cui_font_add_system_fallback(ui);
     return ui;
 }
 

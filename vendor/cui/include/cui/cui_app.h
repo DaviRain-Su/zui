@@ -111,6 +111,11 @@ typedef struct cui_app_desc {
      * bar stays and cui_title_bar is a bar without window buttons.
      * Default: the system's title bar. */
     bool custom_title_bar;
+    /* Load the CJK font the system has and make it a fallback of the text roles, as
+     * cui_ctx_desc.load_system_cjk does for cui_create. Off by default: the face takes
+     * 17 to 20 MB of memory and up to about 10 ms of startup.
+     * Default: off. */
+    bool load_system_cjk;
 } cui_app_desc;
 
 CUI_API cui_app *cui_app_create(const cui_app_desc *desc);
@@ -128,6 +133,12 @@ CUI_API void cui_app_destroy(cui_app *app);
  * called. */
 CUI_API bool cui_app_frame(cui_app *app);
 CUI_API cui_ctx *cui_app_ui(cui_app *app);
+
+/* The one app function another thread may call: ends the window thread's wait in
+ * cui_app_frame, so a result a worker published is drawn without waiting for input. Wakes
+ * that come before the next frame begins share that frame. The app must outlive the call:
+ * join the worker before cui_app_destroy. NULL is ignored. */
+CUI_API void cui_app_wake(cui_app *app);
 
 /* Creates the app, calls frame() until the window closes, destroys it. */
 CUI_API int cui_app_run(const cui_app_desc *desc, void (*frame)(cui_ctx *ui, void *user), void *user);

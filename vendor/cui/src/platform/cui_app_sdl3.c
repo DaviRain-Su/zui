@@ -17,6 +17,7 @@
 
 typedef struct {
     SDL_Window *win;
+    Uint32 wake_event;
     SDL_GLContext gl;
     SDL_Cursor *cursors[CUI_CURSOR_COUNT];
     cui_cursor cursor;
@@ -153,7 +154,9 @@ bool cui__plat_init(cui_app *app) {
     SDL_SetMainReady();
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) return false;
     cui__sdl3 *s = calloc(1, sizeof *s);
-    if (!s) return false;
+    if (!s) { SDL_Quit(); return false; }
+    s->wake_event = SDL_RegisterEvents(1);
+    if (s->wake_event == 0) { free(s); SDL_Quit(); return false; }
     app->plat = s;
     SDL_WindowFlags flags = SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
     if (!app->desc.fixed_size) flags |= SDL_WINDOW_RESIZABLE;
@@ -449,6 +452,11 @@ static void cui__sdl3_event(cui_app *app, SDL_Event *e) {
     case SDL_EVENT_DROP_COMPLETE: cui__sdl3_drop_flush(app); break;
     default: break;
     }
+}
+
+void cui__plat_wake(cui_app *app) {
+    SDL_Event event = { .type = cui__s3(app)->wake_event };
+    SDL_PushEvent(&event);
 }
 
 void cui__plat_wait(cui_app *app, double timeout) {

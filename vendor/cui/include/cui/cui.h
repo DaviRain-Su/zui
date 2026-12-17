@@ -185,6 +185,7 @@ typedef struct cui_ctx_desc {
     cui_accent accent;
     bool no_default_fonts;            /* skip the embedded Inter/Geist/Lucide fonts */
     cui_direction direction;
+    bool load_system_cjk;             /* load the system's CJK font as a fallback; see cui_font_add_system_fallback */
 } cui_ctx_desc;
 
 CUI_API cui_ctx *cui_create(const cui_ctx_desc *desc);
@@ -489,8 +490,24 @@ CUI_API cui_font cui_font_load_memory(cui_ctx *ui, const void *data, size_t size
 CUI_API cui_font cui_font_load_file(cui_ctx *ui, const char *path);
 /* Replace one of the built-in roles (e.g. use your brand font as CUI_FONT_BODY). */
 CUI_API void cui_font_set_role(cui_ctx *ui, cui_font role, cui_font font);
-/* Glyphs missing from `font` are looked up in `fallback` (e.g. CJK, emoji). */
+/* Glyphs missing from `font` are looked up in `fallback` (e.g. CJK, emoji).
+ * Fallbacks are searched in the order they were added, so one added earlier wins.
+ * A font keeps up to four fallbacks; one added past the fourth is ignored. */
 CUI_API void cui_font_add_fallback(cui_ctx *ui, cui_font font, cui_font fallback);
+/* Load the CJK font the system has and make it a fallback of the body, medium,
+ * display and mono roles, so Chinese, Japanese and Korean text draws without the
+ * app loading a face of its own. Faces are probed in a fixed order (Microsoft
+ * YaHei, SimHei, SimSun under %WINDIR%\Fonts on Windows; PingFang, STHeiti,
+ * Arial Unicode on macOS; Noto Sans CJK, WenQuanYi and AR PL UMing on Linux),
+ * and the first one found wins. Returns the font, or -1 when the system has none,
+ * in which case nothing is loaded. Off by default, because the face takes as much
+ * memory as its file (17 to 20 MB) and reading it adds up to about 10 ms to startup,
+ * which an app without CJK text should not pay; cui_ctx_desc.load_system_cjk calls
+ * this when the context is made. Each call loads the face again: call it once.
+ * It falls back from the roles as they are when it runs, so a context made with
+ * no_default_fonts (or a CUI_NO_DEFAULT_FONTS build) loads nothing: set your own
+ * role with cui_font_set_role first and call this afterwards. */
+CUI_API cui_font cui_font_add_system_fallback(cui_ctx *ui);
 
 typedef struct cui_text_metrics { float width, height, ascent, descent, line_height; } cui_text_metrics;
 /* CUI_TEXT_SHAPING optionally shapes static RTL lines; see docs/integration.md.
@@ -4806,11 +4823,14 @@ CUI_API cui_rect cui_trace_span_rect(cui_ctx *ui, cui_id trace, const cui_trace_
 /* ---- Regular expressions and the regex tester ---- */
 
 /* A backtracking engine for the common syntax: literals and escapes, . [] [^]
- * with ranges, \d \w \s \D \W \S, \b \B, ^ $, groups ( ), (?: ) and
- * (?<name> ), | and the quantifiers * + ? {n} {n,} {n,m}, each with a lazy ?.
- * Lookaround and backreferences are not supported. cui_regex_search finds the
- * first match at or after `from` and returns 1, 0 for none, -1 for an invalid
- * pattern and -2 when matching would take too long (*error says why). */
+ * with ranges ([\b] is a backspace), \d \w \s \D \W \S, \b \B, ^ $, groups
+ * ( ), (?: ), (?<name> ) and (?P<name> ) nested up to 63 deep, | and the
+ * quantifiers * + ? {n} {n,} {n,m}, each with a lazy ?, on up to 128 groups
+ * in a pattern (a repeated character or class does not count). Lookaround and
+ * backreferences are not supported. cui_regex_search finds the first match at
+ * or after `from` and returns 1, 0 for none, -1 for an invalid pattern and -2
+ * when matching would take too long, with a budget that grows with the text
+ * searched (*error says why). */
 #define CUI_REGEX_GROUPS 10
 enum { CUI_REGEX_ICASE = 1, CUI_REGEX_MULTILINE = 2, CUI_REGEX_DOTALL = 4 };
 typedef struct cui_regex_match {

@@ -210,12 +210,19 @@ static cui_key cui__mac_key(NSEvent *e) {
 - (NSUInteger)characterIndexForPoint:(NSPoint)p { (void)p; return NSNotFound; }
 @end
 
-/* An empty application-defined event, posted to end a wait in nextEventMatchingMask:
- * that has no event of its own to return (a quit from the Dock or by Apple event). */
+/** An empty application-defined event, posted to end a wait in nextEventMatchingMask:
+ * that has no event of its own to return: a quit from the Dock or by Apple event, or
+ * cui_app_wake from another thread (postEvent:atStart: may be called from any thread). */
 static void cui__mac_wake(void) {
     NSEvent *wake = [NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0
                                       timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0];
     [NSApp postEvent:wake atStart:NO];
+}
+
+/** Supply an autorelease pool on worker threads that do not use AppKit. */
+void cui__plat_wake(cui_app *app) {
+    (void)app;
+    @autoreleasepool { cui__mac_wake(); }
 }
 
 @implementation CUIPlat

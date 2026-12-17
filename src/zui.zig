@@ -5436,8 +5436,27 @@ pub fn font_set_role(self: *Ui, role: i32, font: i32) void {
 }
 
 /// Glyphs missing from `font` are looked up in `fallback` (e.g. CJK, emoji).
+/// Fallbacks are searched in the order they were added, so one added earlier wins.
+/// A font keeps up to four fallbacks; one added past the fourth is ignored.
 pub fn font_add_fallback(self: *Ui, font: i32, fallback: i32) void {
     c.cui_font_add_fallback(self.h, font, fallback);
+}
+
+/// Load the CJK font the system has and make it a fallback of the body, medium,
+/// display and mono roles, so Chinese, Japanese and Korean text draws without the
+/// app loading a face of its own. Faces are probed in a fixed order (Microsoft
+/// YaHei, SimHei, SimSun under %WINDIR%\Fonts on Windows; PingFang, STHeiti,
+/// Arial Unicode on macOS; Noto Sans CJK, WenQuanYi and AR PL UMing on Linux),
+/// and the first one found wins. Returns the font, or -1 when the system has none,
+/// in which case nothing is loaded. Off by default, because the face takes as much
+/// memory as its file (17 to 20 MB) and reading it adds up to about 10 ms to startup,
+/// which an app without CJK text should not pay; cui_ctx_desc.load_system_cjk calls
+/// this when the context is made. Each call loads the face again: call it once.
+/// It falls back from the roles as they are when it runs, so a context made with
+/// no_default_fonts (or a CUI_NO_DEFAULT_FONTS build) loads nothing: set your own
+/// role with cui_font_set_role first and call this afterwards.
+pub fn font_add_system_fallback(self: *Ui) i32 {
+    return c.cui_font_add_system_fallback(self.h);
 }
 
 /// CUI_TEXT_SHAPING optionally shapes static RTL lines; see docs/integration.md.

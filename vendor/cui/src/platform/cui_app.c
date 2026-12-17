@@ -92,6 +92,7 @@ static cui_app *cui__app_create(const cui_app_desc *desc, cui_window_backdrop ba
     memset(&cd, 0, sizeof cd);
     cd.theme = mode;
     cd.accent = d->accent;
+    cd.load_system_cjk = d->load_system_cjk;
     app->ui = cui_create(&cd);
     if (!app->ui) { free(app); return NULL; }
     if (!cui__plat_init(app)) {
@@ -205,6 +206,8 @@ void cui_app_destroy(cui_app *app) {
 static cui_app *cui__app_or_current(cui_app *app) { return app ? app : cui__current_app; }
 
 cui_ctx *cui_app_ui(cui_app *app) { app = cui__app_or_current(app); return app ? app->ui : NULL; }
+/* A worker cannot safely read cui__current_app, even to resolve NULL. */
+void cui_app_wake(cui_app *app) { if (app && cui__app_wake_claim(app)) cui__plat_wake(app); }
 void cui_app_quit(cui_app *app) { app = cui__app_or_current(app); if (app) app->running = false; }
 
 /** Turns close interception on or off; off drops a pending request. */
@@ -359,25 +362,39 @@ void cui__app_render(cui_app *app) {
         cui__plat_gl_swap(app);
         app->force_present = false;
     } else {
-        if (w != app->sw_w || h != app->sw_h) {
-            free(app->sw_pixels);
-            app->sw_pixels = malloc((size_t)w * (size_t)h * 4);
-            app->sw_w = w; app->sw_h = h;
+        int sw_stride = w * 4;
+        void *target = app->sw_surface ? app->sw_surface(app, w, h, &sw_stride) : NULL;
+        if (target) {
+            if (app->sw_pixels) {
+                free(app->sw_pixels);
+                app->sw_pixels = NULL;
+                app->sw_w = app->sw_h = 0;
+            }
+        } else {
+            if (w != app->sw_w || h != app->sw_h) {
+                free(app->sw_pixels);
+                app->sw_pixels = malloc((size_t)w * (size_t)h * 4);
+                app->sw_w = w; app->sw_h = h;
+            }
+            if (!app->sw_pixels) return;
+            target = app->sw_pixels;
+            sw_stride = w * 4;
         }
-        if (!app->sw_pixels) return;
-        cui_sw_render(app->sw, dd, app->sw_pixels, w, h, w * 4, CUI_SW_BGRA);
+        cui_sw_render(app->sw, dd, target, w, h, sw_stride, CUI_SW_BGRA);
         int dx, dy, dw, dh;
         bool changed = cui_sw_last_damage(app->sw, &dx, &dy, &dw, &dh);
         bool full = app->force_present || !app->presented_once;
         app->force_present = false;   /* the presenter can request a retry on the next redraw */
-        if (full || (changed && !cui__plat_present_part(app, app->sw_pixels, w, h, w * 4, dx, dy, dw, dh)))
-            cui__plat_present(app, app->sw_pixels, w, h, w * 4);
+        if (full || (changed && !cui__plat_present_part(app, target, w, h, sw_stride, dx, dy, dw, dh)))
+            cui__plat_present(app, target, w, h, sw_stride);
     }
     app->presented_once = true;
     app->last_present = cui__plat_now();
 }
 
+/* A live resize can draw inside the wait, before the loop can read the worker's result. */
 static void cui__app_begin(cui_app *app) {
+    if (!app->in_live_resize) cui__app_wake_reset(app);
     float w, h, s;
     int fw, fh;
     cui__plat_metrics(app, &w, &h, &s, &fw, &fh);
