@@ -451,8 +451,9 @@ CUI_API cui_color cui_color_of(cui_ctx *ui, cui_color c);   /* resolves tokens *
  *     cui_set_strings(ui, &es);
  *
  * Used by the date picker, date range picker, month and week calendars, gantt,
- * calendar heatmap and file browser. A component's own option (such as the
- * month calendar's month_names) wins over the table. */
+ * calendar heatmap, file browser, schedule picker, time histogram, uptime bars,
+ * and trace/flame clock rulers. A component's own option (such as the month
+ * calendar's month_names) wins over the table. */
 typedef struct cui_strings {
     const char *month[12];          /* "January" ... */
     const char *month_short[12];    /* "Jan" ... */
@@ -460,6 +461,7 @@ typedef struct cui_strings {
     const char *weekday_short[7];   /* "Mon" ... */
     const char *weekday_min[7];     /* "Mo" ... */
     const char *today;              /* "Today" */
+    bool day_first;                 /* true: day before month ("15 Nov", "15 Nov 2025"); false (default): month first ("Nov 15", "Nov 15, 2025") */
 } cui_strings;
 CUI_API void cui_set_strings(cui_ctx *ui, const cui_strings *strings);
 CUI_API const cui_strings *cui_get_strings(cui_ctx *ui);   /* what was set, or NULL */
@@ -838,7 +840,14 @@ CUI_API bool cui_color_picker(cui_ctx *ui, const char *id, cui_color *value);
 /* ------------------------------------------------------------------------ */
 
 typedef enum cui_tabs_variant { CUI_TABS_UNDERLINE = 0, CUI_TABS_PILL } cui_tabs_variant;
-typedef struct cui_tabs_opts { int _; cui_tabs_variant variant; const char *const *icons; bool full_width; } cui_tabs_opts;
+typedef struct cui_tabs_opts {
+    int _;
+    cui_tabs_variant variant;
+    const char *const *icons;
+    bool full_width;
+    const char *const *badges; /* optional text badges after each label (`NULL` or empty entries are omitted) */
+    cui_control_size size;     /* CUI_SIZE_MD (default), CUI_SIZE_SM, or CUI_SIZE_LG */
+} cui_tabs_opts;
 CUI_API bool cui_tabs_ex(cui_ctx *ui, const char *id, const char *const *items, int count, int *index, const cui_tabs_opts *opts);
 
 /* Sidebar navigation item with a gliding selection highlight shared by all
@@ -2671,6 +2680,7 @@ typedef struct cui_model_picker_opts {
     bool ghost;                /* no border or fill on the button until hovered, for use inside another control */
     cui_placement placement;
 } cui_model_picker_opts;
+/* Enter selects the highlighted model only while the menu is open and enabled. */
 CUI_API bool cui_model_picker_ex(cui_ctx *ui, const char *id, const cui_model *models, int count, int *selected, const cui_model_picker_opts *opts);
 
 /* Chat composer: a growing text area with attachments, a model picker and a
@@ -2942,7 +2952,8 @@ CUI_API int cui_gantt_ex(cui_ctx *ui, const char *id, cui_gantt_task *tasks, int
 /* ------------------------------------------------------------------------ */
 
 /* Hover card: rich content that appears when the pointer rests on the
- * previous component, and stays while the pointer is over either. */
+ * previous component, and stays while the pointer is over either.
+ * Holding the left mouse button defers opening until release. */
 typedef struct cui_hover_card_opts {
     int _;
     cui_placement placement;
@@ -3067,7 +3078,9 @@ CUI_API void cui_veil_end(cui_ctx *ui);
 /* ------------------------------------------------------------------------ */
 
 /* Multi-select: a field with chips for the chosen items and a list with
- * checkboxes (and search). selected[i] is true for chosen items. */
+ * checkboxes (and search). selected[i] is true for chosen items.
+ * With search focus, plain Space edits the query. Modified Space remains available to shortcuts.
+ * Enter toggles the highlighted match. Filtering picks the first match if the highlight is invalid. */
 typedef struct cui_multi_select_opts {
     int _;
     const char *label;
@@ -3077,6 +3090,7 @@ typedef struct cui_multi_select_opts {
     int max_chips;             /* chips before "+N", default 3 */
     cui_size width;
 } cui_multi_select_opts;
+/* A disabled or closing list ignores Enter and Space. */
 CUI_API bool cui_multi_select_ex(cui_ctx *ui, const char *id, const char *const *items, int count, bool *selected, const cui_multi_select_opts *opts);
 
 /* Date ranges. A zero start means nothing is chosen. */
@@ -4083,6 +4097,8 @@ typedef struct cui_flame_result {
     bool view_changed;         /* *view changed (zoom, pan, fit, animation) */
     int hovered;               /* span under the pointer, or -1 */
     int zoomed;                /* span zoomed to this frame (double-click, Enter), or -1 */
+    bool has_hover_time;       /* the pointer is over the graph, ruler included, and not panning: */
+    double hover_time;         /* the time under it, in span time like `view.start`; 0 otherwise */
 } cui_flame_result;
 /* selected: index into spans, -1 for none (may be NULL). */
 CUI_API cui_flame_result cui_flame_graph_ex(cui_ctx *ui, const char *id, const cui_flame_span *spans, int count,
@@ -4692,9 +4708,18 @@ typedef struct cui_graph_node {
     const char *detail;        /* smaller second line under the label, e.g. the node's kind; `NULL` for none */
     cui_tone tone;
 } cui_graph_node;
+typedef enum cui_graph_edge_style {
+    CUI_GRAPH_EDGE_SOLID = 0,
+    CUI_GRAPH_EDGE_DASHED,
+    CUI_GRAPH_EDGE_DOTTED
+} cui_graph_edge_style;
 typedef struct cui_graph_edge {
-    int from;                  /* index of the node the arrow starts at */
-    int to;                    /* index of the node the arrow points to */
+    int from;                   /* index of the node the arrow starts at */
+    int to;                     /* index of the node the arrow points to */
+    float weight;               /* stroke width multiplier; 0: 1.0, positive clamped to 0.5..4.0 */
+    const char *label;          /* optional short label drawn in a pill at the edge's midpoint; `NULL` for none */
+    cui_graph_edge_style style; /* CUI_GRAPH_EDGE_SOLID (0), CUI_GRAPH_EDGE_DASHED, or CUI_GRAPH_EDGE_DOTTED */
+    cui_tone tone;              /* optional edge color; CUI_TONE_NEUTRAL (0): theme border / emphasis color */
 } cui_graph_edge;
 typedef struct cui_graph_opts {
     int _;
@@ -4800,12 +4825,16 @@ typedef struct cui_trace_opts {
     double clock_epoch;              /* nonzero: span time 0 is this Unix time (seconds) and the ruler reads the local clock -
                                         "14:00", "Sat, Nov 15" - on whole clock steps, where it counts durations otherwise */
     bool utc;                        /* with `clock_epoch`: the ruler reads UTC instead of local time */
+    float gutter_width;              /* lane-name column width in points; 0: 150 (96 below 560 wide), clamped to leave room for the plot */
 } cui_trace_opts;
 typedef struct cui_trace_result {
     bool selection_changed;    /* `*selected` changed this frame (click or keys) */
     bool view_changed;         /* time range, scroll position, or measurement in `*view` changed */
     int hovered;               /* span under the pointer, or -1 */
     int hovered_link;          /* link under the pointer (when no span is), or -1 */
+    int hovered_track;         /* lane under the pointer (gutter or plot), or -1 */
+    bool has_hover_time;       /* the pointer is over the rows, markers or ruler (not the lane names) and not panning: */
+    double hover_time;         /* the time under it, in span time like `view.start`; 0 otherwise */
 } cui_trace_result;
 CUI_API cui_trace_result cui_trace_view_ex(cui_ctx *ui, const char *id, cui_trace_track *tracks, int track_count,
                                            const cui_trace_span *spans, int span_count, cui_trace_view *view, int *selected, const cui_trace_opts *opts);
@@ -5538,6 +5567,18 @@ typedef struct cui_draw_cmd {
     uint32_t index_count;
 } cui_draw_cmd;
 
+/* Optional hint describing a vertical scroll area that moved by whole pixels
+ * since the previous frame. Valid until the next cui_begin_frame. Renderers
+ * may ignore hints and draw `commands` normally; an incremental renderer must
+ * validate the hint before shifting pixels. */
+typedef struct cui_scroll_blit {
+    cui_id id;
+    int x0, y0, x1, y1;         /* half-open [x0, x1) x [y0, y1) clipped viewport, framebuffer pixels */
+    int dy_px;                  /* new_scroll_y - old_scroll_y in framebuffer pixels (positive shifts content up) */
+    int scroll_y_px;            /* current vertical scroll offset in framebuffer pixels */
+    int cmd_first, cmd_last;    /* half-open [cmd_first, cmd_last) range in commands (cmd_last is exclusive) */
+} cui_scroll_blit;
+
 typedef struct cui_draw_data {
     const cui_vertex *vertices;
     int vertex_count;
@@ -5548,6 +5589,8 @@ typedef struct cui_draw_data {
     int width_px, height_px;   /* framebuffer size */
     cui_color clear_color;
     cui_texture font_atlas;
+    const cui_scroll_blit *scroll_blits;
+    int scroll_blit_count;
 } cui_draw_data;
 
 /* Valid after cui_end_frame until the next cui_begin_frame. */

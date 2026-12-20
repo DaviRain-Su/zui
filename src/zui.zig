@@ -415,6 +415,12 @@ pub const GradientTrack = enum(c_int) {
     opacity = 2,
 };
 
+pub const GraphEdgeStyle = enum(c_int) {
+    solid = 0,
+    dashed = 1,
+    dotted = 2,
+};
+
 /// ---- HTTP request bar ----
 /// The method, the URL and Send, as in an API client. Enter in the URL sends;
 /// while `loading` the button cancels. cui_response_status shows a response's
@@ -1895,6 +1901,8 @@ pub const FlameResult = struct {
     view_changed: bool = false,  // *view changed (zoom, pan, fit, animation)
     hovered: i32 = 0,  // span under the pointer, or -1
     zoomed: i32 = 0,  // span zoomed to this frame (double-click, Enter), or -1
+    has_hover_time: bool = false,  // the pointer is over the graph, ruler included, and not panning:
+    hover_time: f64 = 0,  // the time under it, in span time like `view.start`; 0 otherwise
 };
 
 /// C `cui_flame_span` — ---- Flame graph ----
@@ -2034,6 +2042,10 @@ pub const GradientTextOpts = struct {
 pub const GraphEdge = struct {
     from: i32 = 0,  // index of the node the arrow starts at
     to: i32 = 0,  // index of the node the arrow points to
+    weight: f32 = 0,  // stroke width multiplier; 0: 1.0, positive clamped to 0.5..4.0
+    label: ?[]const u8 = null,  // optional short label drawn in a pill at the edge's midpoint; `NULL` for none
+    style: GraphEdgeStyle = .solid,  // CUI_GRAPH_EDGE_SOLID (0), CUI_GRAPH_EDGE_DASHED, or CUI_GRAPH_EDGE_DOTTED
+    tone: Tone = .neutral,  // optional edge color; CUI_TONE_NEUTRAL (0): theme border / emphasis color
 };
 
 /// C `cui_graph_node` — ---- Dependency graph ----
@@ -2213,6 +2225,7 @@ pub const HoldOpts = struct {
 /// ------------------------------------------------------------------------
 /// Hover card: rich content that appears when the pointer rests on the
 /// previous component, and stays while the pointer is over either.
+/// Holding the left mouse button defers opening until release.
 pub const HoverCardOpts = struct {
     placement: Placement = .bottom_start,
     width: f32 = 0,
@@ -2647,6 +2660,8 @@ pub const MonthResult = struct {
 /// ------------------------------------------------------------------------
 /// Multi-select: a field with chips for the chosen items and a list with
 /// checkboxes (and search). selected[i] is true for chosen items.
+/// With search focus, plain Space edits the query. Modified Space remains available to shortcuts.
+/// Enter toggles the highlighted match. Filtering picks the first match if the highlight is invalid.
 pub const MultiSelectOpts = struct {
     label: ?[]const u8 = null,
     placeholder: ?[]const u8 = null,
@@ -3410,8 +3425,9 @@ pub const StepSliderOpts = struct {
 /// static const cui_strings es = { .month = { "enero", "febrero", ... }, .today = "Hoy" };
 /// cui_set_strings(ui, &es);
 /// Used by the date picker, date range picker, month and week calendars, gantt,
-/// calendar heatmap and file browser. A component's own option (such as the
-/// month calendar's month_names) wins over the table.
+/// calendar heatmap, file browser, schedule picker, time histogram, uptime bars,
+/// and trace/flame clock rulers. A component's own option (such as the month
+/// calendar's month_names) wins over the table.
 pub const Strings = struct {
     // `const char *month[12]` (arr): unsupported field type, reach it via zui.raw
     // `const char *month_short[12]` (arr): unsupported field type, reach it via zui.raw
@@ -3419,6 +3435,7 @@ pub const Strings = struct {
     // `const char *weekday_short[7]` (arr): unsupported field type, reach it via zui.raw
     // `const char *weekday_min[7]` (arr): unsupported field type, reach it via zui.raw
     today: ?[]const u8 = null,  // "Today"
+    day_first: bool = false,  // true: day before month ("15 Nov", "15 Nov 2025"); false (default): month first ("Nov 15", "Nov 15, 2025")
 };
 
 /// C `cui_swipe_action` — Swipe actions: drag a row sideways (or swipe on a trackpad) to reveal
@@ -3485,6 +3502,8 @@ pub const TabsOpts = struct {
     variant: TabsVariant = .underline,
     // `icons` (const char *const *): pointer field, reach it via zui.raw
     full_width: bool = false,
+    // `badges` (const char *const *): pointer field, reach it via zui.raw
+    size: ControlSize = .md,  // CUI_SIZE_MD (default), CUI_SIZE_SM, or CUI_SIZE_LG
 };
 
 /// C `cui_tag_opts` — Tag input: tags are stored comma separated in buf. Enter or comma adds the
@@ -3870,6 +3889,7 @@ pub const TraceOpts = struct {
     colors: []const Color = &.{},  // span colors, as in cui_flame_opts; `NULL`: the six series colors
     clock_epoch: f64 = 0,  // nonzero: span time 0 is this Unix time (seconds) and the ruler reads the local clock - "14:00", "Sat, Nov 15" - on whole clock steps, where it counts durations otherwise
     utc: bool = false,  // with `clock_epoch`: the ruler reads UTC instead of local time
+    gutter_width: f32 = 0,  // lane-name column width in points; 0: 150 (96 below 560 wide), clamped to leave room for the plot
 };
 
 pub const TraceResult = struct {
@@ -3877,6 +3897,9 @@ pub const TraceResult = struct {
     view_changed: bool = false,  // time range, scroll position, or measurement in `*view` changed
     hovered: i32 = 0,  // span under the pointer, or -1
     hovered_link: i32 = 0,  // link under the pointer (when no span is), or -1
+    hovered_track: i32 = 0,  // lane under the pointer (gutter or plot), or -1
+    has_hover_time: bool = false,  // the pointer is over the rows, markers or ruler (not the lane names) and not panning:
+    hover_time: f64 = 0,  // the time under it, in span time like `view.start`; 0 otherwise
 };
 
 pub const TraceSpan = struct {
@@ -6474,6 +6497,7 @@ pub fn prompt_suggestions(self: *Ui, id: []const u8, items: []const PromptSugges
     return c.cui_prompt_suggestions_ex(self.h, self.tmpStr(id).ptr, zp2_c, @intCast(items.len), &opts_c);
 }
 
+/// Enter selects the highlighted model only while the menu is open and enabled.
 pub fn model_picker(self: *Ui, id: []const u8, models: []const Model, selected: *i32, opts: ModelPickerOpts) bool {
     const zp2_c = self.structArr(c.cui_model, models);
     const opts_c = self.cvtOpts(c.cui_model_picker_opts, opts);
@@ -6603,6 +6627,7 @@ pub fn veil(self: *Ui, id: []const u8, revealed: *bool, opts: VeilOpts) void {
     _ = c.cui_veil_begin_ex(self.h, self.tmpStr(id).ptr, revealed, &opts_c);
 }
 
+/// A disabled or closing list ignores Enter and Space.
 pub fn multi_select(self: *Ui, id: []const u8, items: []const []const u8, selected: *bool, opts: MultiSelectOpts) bool {
     const zp2_c = self.strArr(items);
     const opts_c = self.cvtOpts(c.cui_multi_select_opts, opts);

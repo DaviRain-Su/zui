@@ -199,8 +199,8 @@ static bool cui__fl_localtime(double secs, bool utc, struct tm *out) {
 
 /* A clock tick: time `t` (Unix seconds) in local time or UTC, as precise as the step needs: "14:05:30.250"
  * (microseconds below a millisecond step), "14:05:30", "14:05", a day's start and whole days as
- * "Sat, Nov 15", steps of 20 days or more as "Nov 15, 2025". Dates are written as the time
- * histogram and the schedule picker write them, with names from cui_set_strings.
+ * "Sat, Nov 15" (or "Sat, 15 Nov" with cui_strings.day_first), steps of 20 days or more as
+ * "Nov 15, 2025" (or "15 Nov 2025"). Dates use the shared formatters and names from cui_set_strings.
  * Returns "" when `t` cannot be broken down into a local calendar time. */
 const char *cui__fl_clock_tick(cui_ctx *ui, double t, double step, bool utc) {
     /* round to the step's precision first, so 1.9996 s on a millisecond step reads 00:00:02.000 */
@@ -212,10 +212,9 @@ const char *cui__fl_clock_tick(cui_ctx *ui, double t, double step, bool utc) {
     if (step < 1)
         return cui__frame_printf(ui, "%02d:%02d:%02d.%0*lld", tm.tm_hour, tm.tm_min, tm.tm_sec, unit == 1000 ? 3 : 6, (long long)frac);
     if (step < 60) return cui__frame_printf(ui, "%02d:%02d:%02d", tm.tm_hour, tm.tm_min, tm.tm_sec);
-    const char *mo = cui__month_short(ui, tm.tm_mon);
-    if (step >= 20 * 86400) return cui__frame_printf(ui, "%s %d, %d", mo, tm.tm_mday, tm.tm_year + 1900);
+    if (step >= 20 * 86400) return cui__date_mdy(ui, tm.tm_mon, tm.tm_mday, tm.tm_year + 1900);
     if (step >= 86400 || (tm.tm_hour == 0 && tm.tm_min == 0 && tm.tm_sec == 0))
-        return cui__frame_printf(ui, "%s, %s %d", cui__weekday_short(ui, (tm.tm_wday + 6) % 7), mo, tm.tm_mday);
+        return cui__frame_printf(ui, "%s, %s", cui__weekday_short(ui, (tm.tm_wday + 6) % 7), cui__date_md(ui, tm.tm_mon, tm.tm_mday));
     return cui__frame_printf(ui, "%02d:%02d", tm.tm_hour, tm.tm_min);
 }
 
@@ -405,6 +404,7 @@ typedef struct {
 
 static int cui__fl_hit(const cui__fl_ctx *c, const cui_flame_view *v, float mx, float my) {
     if (c->n == 0 || c->plot_w <= 0) return -1;
+    if (my < c->body_y - CUI__FL_PADY || my > c->body_y + c->body_h + CUI__FL_PADY) return -1;
     float yy = my - c->body_y + v->scroll;
     if (yy < 0 || mx < c->plot_x - 1 || mx > c->plot_x + c->plot_w + 1) return -1;
     int d = (int)floorf(yy / c->row_h);
@@ -422,6 +422,16 @@ static int cui__fl_hit(const cui__fl_ctx *c, const cui_flame_view *v, float mx, 
     if (k >= lo && t - c->s[k].end <= bd) { bd = t - c->s[k].end; best = k; }
     if (k + 1 < hi && c->s[k + 1].start - t <= bd) best = k + 1;
     return best;
+}
+
+/* time under pointer `mx` across `[plot_x, plot_x + plot_w]`, clamped to `[t0, t1]` */
+static bool cui__fl_hover_time(float mx, float plot_x, float plot_w, double t0, double t1, double *out) {
+    if (!(plot_w > 0) || !(t1 > t0) || !isfinite(t0) || !isfinite(t1)) return false;
+    double u = CUI_CLAMP((double)(mx - plot_x) / plot_w, 0.0, 1.0);
+    double t = t0 + u * (t1 - t0);
+    if (!isfinite(t)) return false;
+    *out = t;
+    return true;
 }
 
 static void cui__fl_clamp(const cui__fl_ctx *c, cui_flame_view *v, double min_range) {
@@ -837,9 +847,7 @@ cui_flame_result cui_flame_graph_ex(cui_ctx *ui, const char *id_str, const cui_f
     cui_flame_opts d;
     memset(&d, 0, sizeof d);
     if (!o) o = &d;
-    cui_flame_result res;
-    res.selection_changed = res.view_changed = false;
-    res.hovered = res.zoomed = -1;
+    cui_flame_result res = { false, false, -1, -1, false, 0 };
     cui__flf f;
     memset(&f, 0, sizeof f);
     f.ui = ui; f.o = o; f.res = &res;
@@ -885,7 +893,10 @@ cui_flame_result cui_flame_graph_ex(cui_ctx *ui, const char *id_str, const cui_f
 
     /* hover */
     f.hov = -1;
-    if (f.has_data && f.has_rect && f.bi.hovered && st->mode != FL_PAN && cui__rect_contains(f.R, f.mx, f.my)) f.hov = cui__fl_hit(&f.c, v, f.mx, f.my);
+    if (f.has_data && f.has_rect && f.bi.hovered && st->mode != FL_PAN && cui__rect_contains(f.R, f.mx, f.my)) {
+        f.hov = cui__fl_hit(&f.c, v, f.mx, f.my);
+        res.has_hover_time = cui__fl_hover_time(f.mx, f.c.plot_x, f.c.plot_w, v->start, v->end, &res.hover_time);
+    }
     res.hovered = f.hov;
     res.selection_changed = *sel != sel_before;
     res.view_changed = v->start != b0 || v->end != b1 || v->scroll != bs;
@@ -1248,6 +1259,16 @@ cui_waterfall_result cui_waterfall_ex(cui_ctx *ui, const char *id_str, const cui
 #define CUI__TR_NARROW 560.0f
 #define CUI__TR_MARKS  18.0f     /* the markers' strip under the ruler */
 
+/* lane-name gutter width for a panel of width `panel_w`; 0 uses the responsive default */
+static float cui__tr_gutter_for(float panel_w, float req) {
+    if (isfinite(req) && req > 0) {
+        if (!(panel_w > 0)) return CUI_MAX(48.0f, req);
+        float max_g = panel_w < 160.0f ? panel_w * 0.5f : panel_w - 80.0f;
+        return CUI_CLAMP(req, CUI_MIN(48.0f, max_g), max_g);
+    }
+    return panel_w > 0 && panel_w < CUI__TR_NARROW ? CUI__TR_GUTTER_NARROW : CUI__TR_GUTTER;
+}
+
 enum { TR_IDLE = 0, TR_PRESS, TR_PAN, TR_MEASURE };
 
 typedef struct {
@@ -1368,6 +1389,7 @@ static int cui__tr_track_of(const cui__tr_ctx *c, int row, int *depth) {
 /* the span under a point in the plot, or -1; *track gets the track under the point */
 static int cui__tr_hit(const cui__tr_ctx *c, const cui_trace_view *v, float mx, float my, int *track) {
     *track = -1;
+    if (my < c->body_y - CUI__FL_PADY || my > c->body_y + c->body_h + CUI__FL_PADY) return -1;
     float yy = my - c->body_y + v->scroll;
     if (yy < 0) return -1;
     int row = (int)floorf(yy / c->row_h), d;
@@ -1435,7 +1457,7 @@ typedef struct {
 typedef struct {
     cui__fl_paint fp;            /* bars, view, rows, as the flame graph paints them */
     cui_id wid;
-    float gutter, marks_h;
+    float gutter_req, marks_h;
     cui__tr_lane *lanes; int nl;
     cui__tr_mark *marks; int nm;
     double mark0, mark1;
@@ -1539,7 +1561,9 @@ static void cui__tr_paint_gutter(cui_ctx *ui, const cui__tr_paint *p, cui_rect g
             cui_draw_polygon(ui, tri, 3, cui_alpha(tc, 0.8f));
         }
         x += 12;
-        cui__draw_text_ellipsis(ui, CUI_FONT_MEDIUM, fs, x, y + (rh - 1 - fh) * 0.5f, g.x + g.w - x - 6, tc, l->name, -1, false);
+        float avail = g.x + g.w - x - 6;
+        if (avail > 0)
+            cui__draw_text_ellipsis(ui, CUI_FONT_MEDIUM, fs, x, y + (rh - 1 - fh) * 0.5f, avail, tc, l->name, -1, false);
     }
 }
 
@@ -1547,7 +1571,7 @@ static void cui__paint_trace(cui_ctx *ui, cui_node *n, void *data) {
     cui__tr_paint *p = data;
     cui__fl_paint *fp = &p->fp;
     cui_rect r = n->rect;
-    float G = p->gutter, rad = ui->theme.radius_panel;
+    float G = cui__tr_gutter_for(r.w, p->gutter_req), rad = ui->theme.radius_panel;
     float head = CUI__FL_RULER + p->marks_h;
     cui_rect plot = { r.x + G, r.y + head + 1, CUI_MAX(0.0f, r.w - G - 1), CUI_MAX(0.0f, r.h - head - 2) };
     if (p->wid) cui__paint_wheel_hit(ui, p->wid, r);
@@ -1943,7 +1967,7 @@ static void cui__trf_build(cui__trf *f, int *node, cui__tr_paint **out) {
     fp->empty = c->n == 0;
     cui__tween(ui, &f->st->fl.focus, f->bi.focus_visible ? 1.0f : 0.0f, CUI__T_FOCUS);
     fp->focus = f->st->fl.focus;
-    p->wid = cui_is_disabled(ui) ? 0 : f->wid; p->gutter = c->gutter; p->marks_h = head - CUI__FL_RULER;
+    p->wid = cui_is_disabled(ui) ? 0 : f->wid; p->gutter_req = o->gutter_width; p->marks_h = head - CUI__FL_RULER;
     p->st = f->st;
     p->mark0 = v->mark_start; p->mark1 = v->mark_end;
     p->hover_lane = f->bi.hovered && f->mx < f->R.x + c->gutter ? f->hov_track : -1;
@@ -2010,7 +2034,7 @@ cui_trace_result cui_trace_view_ex(cui_ctx *ui, const char *id_str, cui_trace_tr
     cui_trace_opts d;
     memset(&d, 0, sizeof d);
     if (!o) o = &d;
-    cui_trace_result res = { false, false, -1, -1 };
+    cui_trace_result res = { false, false, -1, -1, -1, false, 0 };
     cui__trf f;
     memset(&f, 0, sizeof f);
     f.ui = ui; f.o = o; f.res = &res;
@@ -2032,7 +2056,7 @@ cui_trace_result cui_trace_view_ex(cui_ctx *ui, const char *id_str, cui_trace_tr
     cui__tr_layout(ui, c, o);
     f.has_rect = cui__has_prev_rect(ui, f.id);
     f.R = cui__prev_rect(ui, f.id);
-    c->gutter = f.has_rect && f.R.w < CUI__TR_NARROW ? CUI__TR_GUTTER_NARROW : CUI__TR_GUTTER;
+    c->gutter = cui__tr_gutter_for(f.has_rect ? f.R.w : 0.0f, o->gutter_width);
     float head = CUI__FL_RULER + (o->marker_count > 0 ? CUI__TR_MARKS : 0);
     c->plot_x = f.R.x + c->gutter + CUI__FL_PADX;
     c->plot_w = f.has_rect ? CUI_MAX(1.0f, f.R.w - c->gutter - 1 - 2 * CUI__FL_PADX) : 600;
@@ -2054,10 +2078,14 @@ cui_trace_result cui_trace_view_ex(cui_ctx *ui, const char *id_str, cui_trace_tr
     }
     if (*sel >= c->n) *sel = -1;
     f.hov = -1; f.hov_track = -1;
-    if (f.has_rect && f.bi.hovered && st->mode != TR_PAN && cui__rect_contains(f.R, f.mx, f.my))
+    if (f.has_rect && f.bi.hovered && st->mode != TR_PAN && cui__rect_contains(f.R, f.mx, f.my)) {
         f.hov = cui__tr_hit(c, v, f.mx, f.my, &f.hov_track);
+        if (c->n > 0 && f.mx >= f.R.x + c->gutter)
+            res.has_hover_time = cui__fl_hover_time(f.mx, c->plot_x, c->plot_w, v->start, v->end, &res.hover_time);
+    }
     if (f.hov >= 0 && c->tracks[c->s[f.hov].track].collapsed && c->s[f.hov].depth > 0) f.hov = -1;
     res.hovered = f.hov;
+    res.hovered_track = f.hov_track;
     res.selection_changed = *sel != sel_before;
     res.view_changed = v->start != b0 || v->end != b1 || v->scroll != bs ||
                        v->mark_start != mark0 || v->mark_end != mark1;
