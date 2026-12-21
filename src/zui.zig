@@ -446,8 +446,10 @@ pub const HttpMethod = enum(c_int) {
 /// points, then register again. Legacy replay retains existing text-size limits.
 /// The caller owns queue limits and error policy.
 /// Key events preserve each call, including repeated down and modifier-only
-/// CUI_KEY_NONE events. Touch events (cui_input_touch and cui_input_touch_move)
-/// also pass through this interface as CUI_INPUT_TOUCH and CUI_INPUT_TOUCH_MOVE.
+/// CUI_KEY_NONE events. Text events hold no ASCII control characters: Enter, Tab,
+/// Backspace, Escape and Delete arrive as keys only. Touch events
+/// (cui_input_touch and cui_input_touch_move) also pass through this interface
+/// as CUI_INPUT_TOUCH and CUI_INPUT_TOUCH_MOVE.
 /// File drops are not intercepted by this interface.
 pub const InputEventKind = enum(c_int) {
     mouse_move = 0,
